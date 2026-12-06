@@ -60,6 +60,25 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 TSI_TZ = timezone(timedelta(hours=3))
 
 tracker = PredictionTracker(DB_PATH)
+
+_PROVIDER_KEY_MAP: tuple[tuple[str, str, str], ...] = (
+    ("openrouter_api_key", "OPENROUTER_API_KEY", "provider_key_openrouter"),
+    ("gemini_api_key", "GEMINI_API_KEY", "provider_key_gemini"),
+    ("groq_api_key", "GROQ_API_KEY", "provider_key_groq"),
+)
+
+
+def _hydrate_saved_provider_keys() -> None:
+    """Ortam değişkeninde yoksa kalıcı SQLite ayarlarından kaydedilmiş sağlayıcı anahtarlarını yükler."""
+    for _, env_name, db_key in _PROVIDER_KEY_MAP:
+        current = os.getenv(env_name, "").strip()
+        if not current or "BURAYA_API_ANAHTARINIZI_YAZIN" in current:
+            saved = tracker.get_setting(db_key, "").strip()
+            if saved:
+                os.environ[env_name] = saved
+
+
+_hydrate_saved_provider_keys()
 odds_provider = OddsProvider(DB_PATH, env_path=BASE_DIR / ".env")
 collector = NBADataCollector(odds_provider=odds_provider)
 reporter = MarkdownReporter(OUTPUTS_DIR)
@@ -247,6 +266,8 @@ class UpdateLegOddsRequest(BaseModel):
 
 class SettingsUpdateRequest(BaseModel):
     openrouter_api_key: str | None = None
+    gemini_api_key: str | None = None
+    groq_api_key: str | None = None
     odds_cache_ttl_minutes: int | None = Field(None, ge=5, le=240)
     starting_bankroll_tl: float | None = Field(None, gt=0)
     auto_coupon_enabled: bool | None = None
@@ -822,7 +843,10 @@ async def api_update_leg_odds(leg_id: int, req: UpdateLegOddsRequest) -> dict[st
 @app.get("/api/settings")
 async def api_get_settings() -> dict[str, Any]:
     load_dotenv(BASE_DIR / ".env", override=False)
+    _hydrate_saved_provider_keys()
     or_key = os.getenv("OPENROUTER_API_KEY", "").strip()
+    gem_key = os.getenv("GEMINI_API_KEY", "").strip()
+    groq_key = os.getenv("GROQ_API_KEY", "").strip()
     providers = get_free_provider_keys()
     resolved_profile = (tracker.get_setting("auto_coupon_profile", "free") or "free").strip().lower()
     return {
@@ -830,6 +854,8 @@ async def api_get_settings() -> dict[str, Any]:
         "has_any_free_key": any(providers.values()),
         "free_providers": providers,
         "masked_openrouter_key": _mask_secret(or_key),
+        "masked_gemini_key": _mask_secret(gem_key),
+        "masked_groq_key": _mask_secret(groq_key),
         "panel_auth_enabled": is_auth_enabled(),
         "starting_bankroll_tl": float(tracker.get_setting("starting_bankroll_tl", "150.0") or "150.0"),
         "odds_status": odds_provider.get_status(),
@@ -847,13 +873,19 @@ async def api_get_settings() -> dict[str, Any]:
 
 @app.post("/api/settings")
 async def api_update_settings(req: SettingsUpdateRequest) -> dict[str, Any]:
-    if req.openrouter_api_key is not None:
-        cleaned = req.openrouter_api_key.strip()
-        if cleaned:
-            _upsert_env_var(BASE_DIR / ".env", "OPENROUTER_API_KEY", cleaned)
-            os.environ["OPENROUTER_API_KEY"] = cleaned
-            if req.auto_coupon_mock_llm is None:
-                tracker.set_setting("auto_coupon_mock_llm", "false")
+    for field_name, env_name, db_key in _PROVIDER_KEY_MAP:
+        raw_val = getattr(req, field_name)
+        if raw_val is not None:
+            cleaned = raw_val.strip()
+            if cleaned:
+                os.environ[env_name] = cleaned
+                tracker.set_setting(db_key, cleaned)
+                try:
+                    _upsert_env_var(BASE_DIR / ".env", env_name, cleaned)
+                except OSError:
+                    pass
+                if req.auto_coupon_mock_llm is None:
+                    tracker.set_setting("auto_coupon_mock_llm", "false")
 
     if req.odds_cache_ttl_minutes is not None:
         odds_provider.set_cache_ttl(req.odds_cache_ttl_minutes)

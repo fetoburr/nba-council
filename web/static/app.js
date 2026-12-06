@@ -656,6 +656,10 @@ function applySettingsToDom(s) {
   updateHeaderBadge();
 
   document.getElementById("set-openrouter-masked").textContent = s.masked_openrouter_key || "Tanımlı değil";
+  const gemMaskEl = document.getElementById("set-gemini-masked");
+  if (gemMaskEl) gemMaskEl.textContent = s.masked_gemini_key || "Tanımlı değil";
+  const groqMaskEl = document.getElementById("set-groq-masked");
+  if (groqMaskEl) groqMaskEl.textContent = s.masked_groq_key || "Tanımlı değil";
   document.getElementById("set-profile").value = state.profile;
   document.getElementById("set-mock-llm").checked = state.mockLlm;
 
@@ -670,10 +674,10 @@ function applySettingsToDom(s) {
       if (!el) continue;
       if (active) {
         el.textContent = `${label}: Aktif`;
-        el.className = "rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 font-semibold text-emerald-300";
+        el.className = "cursor-pointer rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 font-semibold text-emerald-300 transition hover:brightness-110";
       } else {
         el.textContent = `${label}: Pasif`;
-        el.className = "rounded bg-slate-800 px-2 py-0.5 font-semibold text-slate-400";
+        el.className = "cursor-pointer rounded bg-slate-800 px-2 py-0.5 font-semibold text-slate-400 transition hover:text-white";
       }
     }
   }
@@ -738,24 +742,45 @@ function onSettingsControlChange() {
   saveBankrollAndAutoSettings();
 }
 
-async function saveOpenRouterKey() {
-  const key = document.getElementById("set-openrouter-input").value.trim();
+function focusProviderInput(provider) {
+  const inputMap = {
+    openrouter: "set-openrouter-input",
+    gemini: "set-gemini-input",
+    groq: "set-groq-input",
+  };
+  const el = document.getElementById(inputMap[provider]);
+  if (el) el.focus();
+}
+
+async function saveProviderKey(provider) {
+  const meta = {
+    openrouter: { inputId: "set-openrouter-input", field: "openrouter_api_key", label: "OpenRouter" },
+    gemini: { inputId: "set-gemini-input", field: "gemini_api_key", label: "Google Gemini" },
+    groq: { inputId: "set-groq-input", field: "groq_api_key", label: "Groq" },
+  }[provider];
+  if (!meta) return;
+
+  const inputEl = document.getElementById(meta.inputId);
+  const key = inputEl ? inputEl.value.trim() : "";
   if (!key) {
-    showToast("Lütfen geçerli bir OpenRouter API anahtarı girin.", "warn");
+    showToast(`Lütfen geçerli bir ${meta.label} API anahtarı girin.`, "warn");
     return;
   }
   try {
     const s = await apiFetch("/api/settings", {
       method: "POST",
-      body: JSON.stringify({ openrouter_api_key: key }),
+      body: JSON.stringify({ [meta.field]: key }),
     });
-    document.getElementById("set-openrouter-input").value = "";
-    state.hasOpenRouterKey = s.has_openrouter_key;
+    inputEl.value = "";
     applySettingsToDom(s);
-    showToast("OpenRouter API anahtarı .env dosyasına kaydedildi.", "success");
+    showToast(`${meta.label} API anahtarı kaydedildi ve aktif edildi.`, "success");
   } catch (err) {
     showToast(err.message, "error");
   }
+}
+
+async function saveOpenRouterKey() {
+  return saveProviderKey("openrouter");
 }
 
 async function saveOddsTtl() {
