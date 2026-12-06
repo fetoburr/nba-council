@@ -1,7 +1,7 @@
 /* NBA Multi-Agent Council — Tam Otomatik Çift Kupon & 100 TL Kasa SPA */
 
 const state = {
-  profile: localStorage.getItem("nba_profile") || "budget",
+  profile: localStorage.getItem("nba_profile") || "free",
   mockLlm: localStorage.getItem("nba_mock_llm") === "true",
   hasOpenRouterKey: false,
   activeJobId: null,
@@ -646,9 +646,9 @@ function renderBankrollChart(b) {
 
 function applySettingsToDom(s) {
   if (!s) return;
-  state.hasOpenRouterKey = Boolean(s.has_openrouter_key);
+  state.hasOpenRouterKey = Boolean(s.has_openrouter_key || s.has_any_free_key);
   if (s.auto_coupon) {
-    state.profile = s.auto_coupon.profile || "budget";
+    state.profile = s.auto_coupon.profile || "free";
     state.mockLlm = Boolean(s.auto_coupon.mock_llm);
     localStorage.setItem("nba_profile", state.profile);
     localStorage.setItem("nba_mock_llm", String(state.mockLlm));
@@ -658,6 +658,25 @@ function applySettingsToDom(s) {
   document.getElementById("set-openrouter-masked").textContent = s.masked_openrouter_key || "Tanımlı değil";
   document.getElementById("set-profile").value = state.profile;
   document.getElementById("set-mock-llm").checked = state.mockLlm;
+
+  if (s.free_providers) {
+    const provItems = [
+      ["set-prov-openrouter", "OpenRouter", s.free_providers.openrouter],
+      ["set-prov-gemini", "Gemini", s.free_providers.gemini],
+      ["set-prov-groq", "Groq", s.free_providers.groq],
+    ];
+    for (const [elId, label, active] of provItems) {
+      const el = document.getElementById(elId);
+      if (!el) continue;
+      if (active) {
+        el.textContent = `${label}: Aktif`;
+        el.className = "rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 font-semibold text-emerald-300";
+      } else {
+        el.textContent = `${label}: Pasif`;
+        el.className = "rounded bg-slate-800 px-2 py-0.5 font-semibold text-slate-400";
+      }
+    }
+  }
 
   const authEl = document.getElementById("set-panel-auth-status");
   if (authEl) {

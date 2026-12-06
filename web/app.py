@@ -27,7 +27,7 @@ if str(BASE_DIR) not in sys.path:
 
 load_dotenv(BASE_DIR / ".env", override=False)
 
-from src.llm_client import OpenRouterClient
+from src.llm_client import OpenRouterClient, get_free_provider_keys
 from src.nba_data import NBADataCollector
 from src.odds_provider import OddsProvider
 from src.orchestrator import CouncilOrchestrator
@@ -76,9 +76,18 @@ def _has_openrouter_key() -> bool:
     return bool(key) and "BURAYA_API_ANAHTARINIZI_YAZIN" not in key
 
 
-def _resolve_default_mock_llm() -> bool:
-    """OPENROUTER_API_KEY tanımlıysa ve kullanıcı manuel açmadıysa gerçek AI modunda (False) başlar."""
-    if not _has_openrouter_key():
+def _has_live_ai_key(profile: str | None = None) -> bool:
+    load_dotenv(BASE_DIR / ".env", override=False)
+    prof = (profile or tracker.get_setting("auto_coupon_profile", "free") or "free").strip().lower()
+    providers = get_free_provider_keys()
+    if prof == "free":
+        return any(providers.values())
+    return providers["openrouter"]
+
+
+def _resolve_default_mock_llm(profile: str | None = None) -> bool:
+    """Seçili profil için canlı API anahtarı tanımlıysa ve kullanıcı manuel açmadıysa gerçek AI modunda (False) başlar."""
+    if not _has_live_ai_key(profile):
         return True
     explicit = tracker.get_setting("auto_coupon_mock_llm", "").strip().lower()
     return explicit == "true"
@@ -265,13 +274,15 @@ async def _execute_analysis_job(job_id: str, req: AnalyzeRequest) -> None:
     llm_client: OpenRouterClient | None = None
     try:
         config = load_council_config(CONFIG_PATH).for_profile(req.profile)
-        resolved_timeout = 25 if req.profile.strip().lower() == "budget" else config.defaults.timeout_seconds
+        prof_norm = req.profile.strip().lower()
+        resolved_timeout = 25 if prof_norm == "budget" else (35 if prof_norm == "free" else config.defaults.timeout_seconds)
         llm_client = OpenRouterClient(
             timeout_seconds=resolved_timeout,
             max_retries=config.defaults.max_retries,
             max_tokens=config.defaults.max_tokens,
             max_concurrency=config.defaults.max_concurrency,
             mock_mode=req.mock,
+            free_only=(prof_norm == "free"),
         )
 
         _update_stage("ESPN üzerinden gerçek maç verileri ve sakatlık raporu toplanıyor...")
@@ -328,15 +339,18 @@ async def _execute_daily_pair_job(
 
     llm_client: OpenRouterClient | None = None
     try:
-        config = load_council_config(CONFIG_PATH).for_profile(profile)
-        resolved_timeout = 25 if profile.strip().lower() == "budget" else config.defaults.timeout_seconds
-        resolved_concurrency = max(int(config.defaults.max_concurrency), 24)
+        prof_norm = profile.strip().lower()
+        is_free = prof_norm == "free"
+        config = load_council_config(CONFIG_PATH).for_profile(prof_norm)
+        resolved_timeout = 35 if is_free else (25 if prof_norm == "budget" else config.defaults.timeout_seconds)
+        resolved_concurrency = 4 if is_free else max(int(config.defaults.max_concurrency), 24)
         llm_client = OpenRouterClient(
             timeout_seconds=resolved_timeout,
-            max_retries=config.defaults.max_retries,
-            max_tokens=config.defaults.max_tokens,
+            max_retries=2 if is_free else config.defaults.max_retries,
+            max_tokens=1200 if is_free else config.defaults.max_tokens,
             max_concurrency=resolved_concurrency,
             mock_mode=mock_llm,
+            free_only=is_free,
         )
 
         _set_stage("Günün gerçek NBA bülteni ve oranları toplanıyor...", 8)
@@ -349,73 +363,87 @@ async def _execute_daily_pair_job(
         job["total_matches"] = total_games
         orchestrator = CouncilOrchestrator(config=config, llm_client=llm_client, prompts_dir=PROMPTS_DIR)
 
-        _set_stage(
-            f"8 model en fazla 4 maçı paralel analiz ediyor (0/{total_games} tamamlandı)...",
-            12,
-        )
+        if is_free:
+            def _on_free_progress(stage_txt: str, pct_val: int, done_agents: int) -> None:
+                job["completed_matches"] = min(total_games, int((pct_val / 90) * total_games))
+                _set_stage(stage_txt, pct_val)
 
-        async def _fetch_ctx(g: dict[str, Any]):
-            return await collector.fetch_match_context(
-                team1=g["away_abbr"],
-                team2=g["home_abbr"],
-                date_str=g.get("espn_date") or g.get("match_date"),
+            safe_decision, std_decision, analyzed_digest = await orchestrator.run_free_slate_council(
+                upcoming_games=upcoming,
+                is_mock=mock_llm,
+                on_progress=_on_free_progress,
             )
-
-        def _on_match_complete(completed: int, total: int, mc, res) -> None:
-            rep_path, _ = reporter.save_report(res)
-            tracker.save_run(res, str(rep_path))
-            job["completed_matches"] = completed
-            pct = 12 + int((completed / max(1, total)) * 74)
+            job["completed_matches"] = total_games
+            analyzed_count = total_games
+        else:
             _set_stage(
-                f"8 model günün maçlarını paralel analiz ediyor ({completed}/{total} tamamlandı • Son: {mc.matchup_label})...",
-                pct,
+                f"8 model en fazla 4 maçı paralel analiz ediyor (0/{total_games} tamamlandı)...",
+                12,
             )
 
-        def _on_match_error(completed: int, total: int, g: dict[str, Any], exc: Exception) -> None:
-            job["completed_matches"] = completed
-            pct = 12 + int((completed / max(1, total)) * 74)
-            label = f"{g.get('away_abbr', '?')} @ {g.get('home_abbr', '?')}"
-            _set_stage(
-                f"Paralel analiz sürüyor ({completed}/{total} • {label} atlandı: {exc})...",
-                pct,
+            async def _fetch_ctx(g: dict[str, Any]):
+                return await collector.fetch_match_context(
+                    team1=g["away_abbr"],
+                    team2=g["home_abbr"],
+                    date_str=g.get("espn_date") or g.get("match_date"),
+                )
+
+            def _on_match_complete(completed: int, total: int, mc, res) -> None:
+                rep_path, _ = reporter.save_report(res)
+                tracker.save_run(res, str(rep_path))
+                job["completed_matches"] = completed
+                pct = 12 + int((completed / max(1, total)) * 74)
+                _set_stage(
+                    f"8 model günün maçlarını paralel analiz ediyor ({completed}/{total} tamamlandı • Son: {mc.matchup_label})...",
+                    pct,
+                )
+
+            def _on_match_error(completed: int, total: int, g: dict[str, Any], exc: Exception) -> None:
+                job["completed_matches"] = completed
+                pct = 12 + int((completed / max(1, total)) * 74)
+                label = f"{g.get('away_abbr', '?')} @ {g.get('home_abbr', '?')}"
+                _set_stage(
+                    f"Paralel analiz sürüyor ({completed}/{total} • {label} atlandı: {exc})...",
+                    pct,
+                )
+
+            analyzed_results = await orchestrator.run_batch(
+                match_items=upcoming,
+                context_fetcher=_fetch_ctx,
+                max_parallel_matches=4,
+                is_mock=mock_llm,
+                on_match_complete=_on_match_complete,
+                on_match_error=_on_match_error,
             )
 
-        analyzed_results = await orchestrator.run_batch(
-            match_items=upcoming,
-            context_fetcher=_fetch_ctx,
-            max_parallel_matches=4,
-            is_mock=mock_llm,
-            on_match_complete=_on_match_complete,
-            on_match_error=_on_match_error,
-        )
+            _set_stage("Başantrenör Güvenli (100 TL) ve Standart (50 TL) kuponları kesinleştiriyor...", 88)
+            safe_decision, std_decision = await orchestrator.synthesize_daily_pair(analyzed_results)
 
-        _set_stage("Başantrenör Güvenli (100 TL) ve Standart (50 TL) kuponları kesinleştiriyor...", 88)
-        safe_decision, std_decision = await orchestrator.synthesize_daily_pair(analyzed_results)
-
-        analyzed_digest = [
-            {
-                "run_id": r.run_id,
-                "matchup": r.match_context.matchup_label,
-                "tipoff_tsi": r.match_context.tipoff_tsi,
-                "picked_winner": r.final_verdict.picked_winner,
-                "confidence_score": r.final_verdict.confidence_score,
-                "trap_game_risk": r.critique.trap_game_risk,
-                "executive_summary": r.final_verdict.executive_summary,
-                "contrarian_case": r.critique.contrarian_case,
-                "votes": [
-                    {
-                        "agent_name": rev.agent_name,
-                        "model": rev.model,
-                        "pick": rev.revised_winner,
-                        "home_prob": rev.revised_home_win_probability,
-                        "confidence": rev.revised_confidence,
-                        "rationale": rev.updated_rationale,
-                    }
-                    for rev in r.round2_revisions
-                ],
-            }
-            for r in analyzed_results
-        ]
+            analyzed_digest = [
+                {
+                    "run_id": r.run_id,
+                    "matchup": r.match_context.matchup_label,
+                    "tipoff_tsi": r.match_context.tipoff_tsi,
+                    "picked_winner": r.final_verdict.picked_winner,
+                    "confidence_score": r.final_verdict.confidence_score,
+                    "trap_game_risk": r.critique.trap_game_risk,
+                    "executive_summary": r.final_verdict.executive_summary,
+                    "contrarian_case": r.critique.contrarian_case,
+                    "votes": [
+                        {
+                            "agent_name": rev.agent_name,
+                            "model": rev.model,
+                            "pick": rev.revised_winner,
+                            "home_prob": rev.revised_home_win_probability,
+                            "confidence": rev.revised_confidence,
+                            "rationale": rev.updated_rationale,
+                        }
+                        for rev in r.round2_revisions
+                    ],
+                }
+                for r in analyzed_results
+            ]
+            analyzed_count = len(analyzed_results)
 
         if force:
             tracker.delete_today_coupons(target_date)
@@ -424,7 +452,7 @@ async def _execute_daily_pair_job(
             title=safe_decision.title,
             stake=100.0,
             legs=[p.model_dump() for p in safe_decision.selected_picks],
-            notes=f"{profile.upper()} profili • {len(analyzed_results)} maç analiz edildi",
+            notes=f"{prof_norm.upper()} profili • {analyzed_count} maç analiz edildi",
             confidence_score=safe_decision.confidence_score,
             council_summary=safe_decision.council_summary,
             risk_mode="safe",
@@ -437,7 +465,7 @@ async def _execute_daily_pair_job(
             title=std_decision.title,
             stake=50.0,
             legs=[p.model_dump() for p in std_decision.selected_picks],
-            notes=f"{profile.upper()} profili • {len(analyzed_results)} maç analiz edildi",
+            notes=f"{prof_norm.upper()} profili • {analyzed_count} maç analiz edildi",
             confidence_score=std_decision.confidence_score,
             council_summary=std_decision.council_summary,
             risk_mode="standard",
@@ -481,9 +509,9 @@ async def ensure_today_coupons(
         if not force and tracker.has_today_pair(today_str):
             return None
 
-        resolved_profile = (profile or tracker.get_setting("auto_coupon_profile", "budget") or "budget").strip().lower()
+        resolved_profile = (profile or tracker.get_setting("auto_coupon_profile", "free") or "free").strip().lower()
         if mock_llm is None:
-            resolved_mock = _resolve_default_mock_llm()
+            resolved_mock = _resolve_default_mock_llm(resolved_profile)
         else:
             resolved_mock = bool(mock_llm)
 
@@ -661,11 +689,12 @@ async def index(request: Request) -> HTMLResponse:
 @app.get("/api/health")
 async def api_health() -> dict[str, Any]:
     load_dotenv(BASE_DIR / ".env", override=False)
-    key = os.getenv("OPENROUTER_API_KEY", "").strip()
-    has_key = bool(key) and "BURAYA_API_ANAHTARINIZI_YAZIN" not in key
+    providers = get_free_provider_keys()
     return {
         "status": "ok",
-        "has_api_key": has_key,
+        "has_api_key": providers["openrouter"],
+        "has_any_free_key": any(providers.values()),
+        "free_providers": providers,
         "today_tsi": datetime.now(TSI_TZ).strftime("%Y-%m-%d"),
         "scheduler": scheduler.get_status(),
         "odds_status": odds_provider.get_status(),
@@ -673,7 +702,7 @@ async def api_health() -> dict[str, Any]:
 
 
 @app.get("/api/agents")
-async def api_agents(profile: str = Query("production")) -> dict[str, Any]:
+async def api_agents(profile: str = Query("free")) -> dict[str, Any]:
     try:
         cfg = load_council_config(CONFIG_PATH).for_profile(profile)
     except ValueError as exc:
@@ -719,10 +748,10 @@ async def api_daily_coupon_regenerate(req: RegenerateRequest | None = None) -> d
     """Ayarlar sekmesindeki bakım butonu: bugünün 2 kuponunu tek seferde yeniden üretir."""
     prof = req.profile if req else None
     mock_llm = req.mock_llm if req else None
-    if mock_llm is False and not _has_openrouter_key():
+    if mock_llm is False and not _has_live_ai_key(prof):
         raise HTTPException(
             status_code=400,
-            detail="Canlı AI tartışması için OpenRouter API anahtarı tanımlayın veya Mock Mod'u açın.",
+            detail="Canlı AI tartışması için OPENROUTER_API_KEY (veya free profilinde GEMINI_API_KEY / GROQ_API_KEY) tanımlayın ya da Mock Mod'u açın.",
         )
     job = await ensure_today_coupons(force=True, profile=prof, mock_llm=mock_llm)
     return {"job_id": job["job_id"] if job else None, "status": "running"}
@@ -794,10 +823,12 @@ async def api_update_leg_odds(leg_id: int, req: UpdateLegOddsRequest) -> dict[st
 async def api_get_settings() -> dict[str, Any]:
     load_dotenv(BASE_DIR / ".env", override=False)
     or_key = os.getenv("OPENROUTER_API_KEY", "").strip()
-    has_or = bool(or_key) and "BURAYA_API_ANAHTARINIZI_YAZIN" not in or_key
-    resolved_profile = (tracker.get_setting("auto_coupon_profile", "budget") or "budget").strip().lower()
+    providers = get_free_provider_keys()
+    resolved_profile = (tracker.get_setting("auto_coupon_profile", "free") or "free").strip().lower()
     return {
-        "has_openrouter_key": has_or,
+        "has_openrouter_key": providers["openrouter"],
+        "has_any_free_key": any(providers.values()),
+        "free_providers": providers,
         "masked_openrouter_key": _mask_secret(or_key),
         "panel_auth_enabled": is_auth_enabled(),
         "starting_bankroll_tl": float(tracker.get_setting("starting_bankroll_tl", "150.0") or "150.0"),
@@ -808,7 +839,7 @@ async def api_get_settings() -> dict[str, Any]:
             "time_tsi": tracker.get_setting("auto_coupon_time", "19:00"),
             "risk_mode": tracker.get_setting("auto_coupon_risk_mode", "safe"),
             "profile": resolved_profile,
-            "mock_llm": _resolve_default_mock_llm(),
+            "mock_llm": _resolve_default_mock_llm(resolved_profile),
             "last_date": tracker.get_setting("auto_coupon_last_date", ""),
         },
     }

@@ -60,7 +60,7 @@ class CouncilConfig(BaseModel):
     """config/agents.yaml dosyasının doğrulanmış şeması."""
 
     defaults: CouncilDefaults = Field(default_factory=CouncilDefaults)
-    default_profile: str = "production"
+    default_profile: str = "free"
     profiles: dict[str, dict[str, ProfileAgentOverride]] = Field(default_factory=dict)
     agents: list[AgentConfig]
 
@@ -456,3 +456,68 @@ class DailyCouponDecision(BaseModel):
     @classmethod
     def _validate_conf_score(cls, v: Any) -> int:
         return _clamp_int(v, 1, 100)
+
+
+class SlateMatchPick(BaseModel):
+    """Toplu bülten analizinde uzman ajanın seçtiği tek maç önerisi."""
+
+    matchup: str
+    picked_winner: str
+    confidence: int = 7
+    bet_lean: str = ""
+    reason: str = ""
+
+    @field_validator("picked_winner")
+    @classmethod
+    def _clean_slate_winner(cls, v: str) -> str:
+        return v.strip().upper()
+
+    @field_validator("confidence", mode="before")
+    @classmethod
+    def _validate_slate_conf(cls, v: Any) -> int:
+        return _clamp_int(v, 1, 10)
+
+
+class SlateAnalystReport(BaseModel):
+    """Tur 1 (Toplu Bülten): Tek çağrıda uzman ajanın tüm gece değerlendirmesi."""
+
+    agent_id: str = ""
+    agent_name: str = ""
+    model: str = ""
+    top_picks: list[SlateMatchPick] = Field(default_factory=list)
+    avoid_matches: list[str] = Field(default_factory=list)
+    slate_note: str = ""
+    usage: TokenUsage | None = None
+
+
+class SlateMatchRisk(BaseModel):
+    """Şeytanın Avukatının toplu bültende tespit ettiği maç riski."""
+
+    matchup: str
+    trap_risk: int = 50
+    warning: str = ""
+
+    @field_validator("trap_risk", mode="before")
+    @classmethod
+    def _validate_slate_trap(cls, v: Any) -> int:
+        return _clamp_int(v, 0, 100)
+
+
+class SlateCritiqueReport(BaseModel):
+    """Tur 2 (Toplu Bülten): Şeytanın Avukatı eleştiri raporu."""
+
+    agent_id: str = "devils_advocate"
+    model: str = ""
+    trap_matches: list[SlateMatchRisk] = Field(default_factory=list)
+    overrated_picks: list[str] = Field(default_factory=list)
+    overall_warning: str = ""
+    usage: TokenUsage | None = None
+
+
+class SlatePairVerdict(BaseModel):
+    """Tur 3 (Toplu Bülten): Başantrenörün tek çağrıda ürettiği Güvenli + Standart kupon çifti."""
+
+    safe_coupon: DailyCouponDecision
+    standard_coupon: DailyCouponDecision
+    eliminated_matches: list[EliminatedMatch] = Field(default_factory=list)
+    usage: TokenUsage | None = None

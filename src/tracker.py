@@ -200,7 +200,7 @@ class PredictionTracker:
                 ("starting_bankroll_tl", "150.0"),
                 ("auto_coupon_enabled", "true"),
                 ("auto_coupon_time", "19:00"),
-                ("auto_coupon_profile", "budget"),
+                ("auto_coupon_profile", "free"),
             ):
                 conn.execute("INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)", (k, v))
             # Eski varsayılan 100 TL başlangıç kasasını 150 TL'ye yükselt

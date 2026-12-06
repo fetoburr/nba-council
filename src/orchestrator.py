@@ -19,9 +19,15 @@ from src.schemas import (
     CouncilResult,
     CritiqueReport,
     DailyCouponDecision,
+    DailyCouponPick,
+    EliminatedMatch,
     FinalVerdict,
     MatchContext,
     Revision,
+    SlateAnalystReport,
+    SlateCritiqueReport,
+    SlateMatchRisk,
+    SlatePairVerdict,
 )
 
 TSI_TZ = timezone(timedelta(hours=3))
@@ -474,3 +480,298 @@ class CouncilOrchestrator:
         if not final_results and errors:
             raise errors[0]
         return final_results
+
+    async def run_free_slate_council(
+        self,
+        upcoming_games: list[dict[str, Any]],
+        is_mock: bool = False,
+        on_progress: Callable[[str, int, int], None] | None = None,
+    ) -> tuple[DailyCouponDecision, DailyCouponDecision, list[dict[str, Any]]]:
+        """Ücretsiz (free) profil için tüm bülteni tek seferde toplam 8 API çağrısıyla analiz eder."""
+        if not upcoming_games:
+            raise ValueError("Toplu bülten analizi için en az 1 maç gereklidir.")
+
+        analysts = self.config.get_analysts()
+        critic = self.config.get_critic()
+        judge = self.config.get_judge()
+
+        slate_payload: list[dict[str, Any]] = []
+        by_game_id: dict[str, dict[str, Any]] = {}
+        by_matchup: dict[str, dict[str, Any]] = {}
+        for g in upcoming_games:
+            away_abbr = str(g.get("away_abbr") or "").upper()
+            home_abbr = str(g.get("home_abbr") or "").upper()
+            matchup = f"{away_abbr} @ {home_abbr}"
+            gid = str(g.get("game_id") or f"{away_abbr}@{home_abbr}")
+            od = g.get("odds_decimal") or {}
+            entry = {
+                "game_id": gid,
+                "match_date": str(g.get("match_date") or ""),
+                "matchup": matchup,
+                "away_team": away_abbr,
+                "home_team": home_abbr,
+                "tipoff_tsi": str(g.get("tipoff_tsi") or ""),
+                "away_record": str(g.get("away_record") or "-"),
+                "home_record": str(g.get("home_record") or "-"),
+                "spread": str(g.get("spread") or "-"),
+                "over_under": g.get("over_under"),
+                "odds_decimal": {
+                    "ms1_home": od.get("ms1_decimal"),
+                    "ms2_away": od.get("ms2_decimal"),
+                    "home_spread": od.get("home_spread"),
+                    "home_spread_odds": od.get("home_spread_odds"),
+                    "away_spread": od.get("away_spread"),
+                    "away_spread_odds": od.get("away_spread_odds"),
+                    "over_under": od.get("over_under"),
+                    "over_odds": od.get("over_odds"),
+                    "under_odds": od.get("under_odds"),
+                },
+            }
+            slate_payload.append(entry)
+            by_game_id[gid] = g
+            by_matchup[matchup.upper()] = g
+
+        slate_json = json.dumps(slate_payload, ensure_ascii=False, indent=2)
+
+        # --- TUR 1: 6 Uzman Analist (2'şerli gruplar halinde 6 çağrı, max_tokens=900) ---
+        if on_progress:
+            on_progress("Tur 1/3: 6 uzman analist günün tüm NBA bültenini inceliyor (0/6)...", 15, 0)
+
+        analyst_reports: list[SlateAnalystReport] = []
+        analyst_errors: list[str] = []
+
+        async def _call_slate_analyst(agent: AgentConfig) -> SlateAnalystReport:
+            sys_prompt = (
+                f"{self._load_prompt(agent)}\n\n"
+                "[TOPLU BÜLTEN MODU]: Bu turda tek bir maç yerine bugünün TÜM NBA bültenini inceliyorsun. "
+                "Kendi uzmanlık alanına göre en güçlü bulduğun 4-5 maçı seçip `SlateAnalystReport` JSON şemasında döndür."
+            )
+            user_prompt = (
+                f"GÜNÜN NBA BÜLTENİ ({len(slate_payload)} MAÇ):\n{slate_json}\n\n"
+                "Beklenen JSON formatı:\n"
+                "{\n"
+                '  "top_picks": [{"matchup": "DEP @ EV", "picked_winner": "EV", "confidence": 8, "bet_lean": "EV Kazanır (MS)", "reason": "Kısa Türkçe gerekçe"}],\n'
+                '  "avoid_matches": ["DEP2 @ EV2"],\n'
+                '  "slate_note": "1-2 cümlelik genel bülten değerlendirmesi"\n'
+                "}"
+            )
+            rep, usage = await self.llm_client.complete_structured(
+                agent=agent,
+                system_prompt=sys_prompt,
+                user_prompt=user_prompt,
+                response_model=SlateAnalystReport,
+                mock_context={"games": upcoming_games},
+                max_tokens_override=900,
+            )
+            rep.agent_id = agent.id
+            rep.agent_name = agent.name
+            rep.model = usage.model_used or agent.model
+            rep.usage = usage
+            return rep
+
+        for batch_start in range(0, len(analysts), 2):
+            pair = analysts[batch_start : batch_start + 2]
+            raw_pair = await asyncio.gather(*[_call_slate_analyst(ag) for ag in pair], return_exceptions=True)
+            for ag, res in zip(pair, raw_pair):
+                if isinstance(res, Exception):
+                    analyst_errors.append(f"{ag.name}: {res}")
+                else:
+                    analyst_reports.append(res)
+            pct = 15 + int(((batch_start + len(pair)) / max(1, len(analysts))) * 40)
+            if on_progress:
+                on_progress(
+                    f"Tur 1/3: {len(analyst_reports)}/{len(analysts)} uzman bülten raporunu tamamladı...",
+                    pct,
+                    len(analyst_reports),
+                )
+            if not is_mock and batch_start + 2 < len(analysts):
+                await asyncio.sleep(1.5)
+
+        if not analyst_reports:
+            raise RuntimeError(f"Toplu bülten analizinde uzman yanıtı alınamadı: {'; '.join(analyst_errors)}")
+
+        # --- TUR 2: Şeytanın Avukatı (1 çağrı, max_tokens=900) ---
+        if not is_mock:
+            await asyncio.sleep(1.5)
+        if on_progress:
+            on_progress("Tur 2/3: Şeytanın Avukatı tuzak ve sakatlık risklerini denetliyor...", 68, len(analyst_reports))
+
+        reports_json = json.dumps(
+            [r.model_dump(exclude={"usage"}) for r in analyst_reports],
+            ensure_ascii=False,
+            indent=2,
+        )
+        try:
+            critic_sys = (
+                f"{self._load_prompt(critic)}\n\n"
+                "[TOPLU BÜLTEN MODU]: 6 uzmanın bülten önerilerini çapraz denetle; tuzak, B2B veya sakatlık riski "
+                "taşıyan maçları belirleyip `SlateCritiqueReport` JSON şemasında kısa ve net Türkçe döndür."
+            )
+            critic_user = (
+                f"GÜNÜN BÜLTENİ:\n{slate_json}\n\n"
+                f"6 UZMAN RAPORU:\n{reports_json}\n\n"
+                "Beklenen JSON formatı:\n"
+                "{\n"
+                '  "trap_matches": [{"matchup": "DEP @ EV", "trap_risk": 75, "warning": "Tuzak veya sakatlık uyarısı"}],\n'
+                '  "overrated_picks": ["DEP @ EV"],\n'
+                '  "overall_warning": "Kısa genel risk özeti"\n'
+                "}"
+            )
+            critique, crit_usage = await self.llm_client.complete_structured(
+                agent=critic,
+                system_prompt=critic_sys,
+                user_prompt=critic_user,
+                response_model=SlateCritiqueReport,
+                mock_context={"games": upcoming_games},
+                max_tokens_override=900,
+            )
+            critique.agent_id = critic.id
+            critique.model = crit_usage.model_used or critic.model
+            critique.usage = crit_usage
+        except Exception:  # noqa: BLE001
+            critique = SlateCritiqueReport(
+                agent_id=critic.id,
+                model=critic.model,
+                trap_matches=[
+                    SlateMatchRisk(
+                        matchup=f"{g.get('away_abbr', '?')} @ {g.get('home_abbr', '?')}",
+                        trap_risk=50,
+                        warning="Eleştirmen yanıtı zaman aşımına uğradığı için ihtiyatlı risk puanı uygulandı.",
+                    )
+                    for g in upcoming_games[:4]
+                ],
+                overrated_picks=[],
+                overall_warning="Şeytanın Avukatı erişilemediği için yüksek oranlı/yakın maçlarda temkinli olunmalıdır.",
+            )
+
+        # --- TUR 3: Başantrenör (1 çağrı, max_tokens=1200) ---
+        if not is_mock:
+            await asyncio.sleep(1.5)
+        if on_progress:
+            on_progress("Tur 3/3: Başantrenör Güvenli (100 TL) ve Standart (50 TL) kuponları kesinleştiriyor...", 84, len(analyst_reports))
+
+        critique_json = critique.model_dump_json(exclude={"usage"}, indent=2)
+        judge_sys = (
+            f"{self._load_prompt(judge)}\n\n"
+            "[TOPLU BÜLTEN NİHAİ KARAR MODU]: 6 uzmanın önerilerini ve Şeytanın Avukatının risk denetimini sentezle. "
+            "Tek seferde İKİ ayrı ortak kupon üret:\n"
+            "1) `safe_coupon`: En yüksek uzlaşıya sahip 2-3 maç (100 TL için)\n"
+            "2) `standard_coupon`: İyi uzlaşı + değer oranlı 3-4 maç (50 TL için)\n"
+            "Oranları mutlaka bültendeki `odds_decimal` alanından birebir al, `pick_side` için HOME/AWAY/OVER/UNDER kullan "
+            "ve SADECE geçerli `SlatePairVerdict` JSON döndür."
+        )
+        judge_user = (
+            f"GÜNÜN BÜLTENİ:\n{slate_json}\n\n"
+            f"UZMAN RAPORLARI:\n{reports_json}\n\n"
+            f"ŞEYTANIN AVUKATI DENETİMİ:\n{critique_json}\n\n"
+            "Beklenen JSON formatı:\n"
+            "{\n"
+            '  "safe_coupon": {"title": "Güvenli Kupon (100 TL)", "risk_mode": "safe", "confidence_score": 82, "selected_picks": [{"game_id": "...", "match_date": "YYYY-AA-GG", "matchup": "DEP @ EV", "tipoff_tsi": "...", "away_team": "DEP", "home_team": "EV", "market_type": "MS|HANDIKAP|ALT_UST", "selection": "EV Kazanır (MS)", "pick_side": "HOME|AWAY|OVER|UNDER", "line_value": null, "odds": 1.65, "consensus_score": 82, "short_reason": "Kısa Türkçe gerekçe"}], "eliminated_matches": [], "council_summary": "Özet"},\n'
+            '  "standard_coupon": {"title": "Standart Kupon (50 TL)", "risk_mode": "standard", "confidence_score": 74, "selected_picks": [...], "eliminated_matches": [], "council_summary": "Özet"},\n'
+            '  "eliminated_matches": [{"matchup": "DEP @ EV", "reason": "Eleme gerekçesi"}]\n'
+            "}"
+        )
+
+        pair_verdict, _ = await self.llm_client.complete_structured(
+            agent=judge,
+            system_prompt=judge_sys,
+            user_prompt=judge_user,
+            response_model=SlatePairVerdict,
+            mock_context={"games": upcoming_games},
+            max_tokens_override=1200,
+        )
+
+        safe_dec = pair_verdict.safe_coupon
+        std_dec = pair_verdict.standard_coupon
+        safe_dec.risk_mode = "safe"
+        std_dec.risk_mode = "standard"
+        safe_dec.title = "Güvenli Kupon (100 TL)"
+        std_dec.title = "Standart Kupon (50 TL)"
+        if pair_verdict.eliminated_matches:
+            if not safe_dec.eliminated_matches:
+                safe_dec.eliminated_matches = list(pair_verdict.eliminated_matches)
+            if not std_dec.eliminated_matches:
+                std_dec.eliminated_matches = list(pair_verdict.eliminated_matches)
+
+        def _sync_picks(decision: DailyCouponDecision) -> None:
+            for pick in decision.selected_picks:
+                matched = by_game_id.get(pick.game_id) or by_matchup.get(pick.matchup.strip().upper())
+                if matched is None:
+                    pair_key = f"{pick.away_team.strip().upper()} @ {pick.home_team.strip().upper()}"
+                    matched = by_matchup.get(pair_key)
+                if matched:
+                    away_abbr = str(matched.get("away_abbr") or pick.away_team).upper()
+                    home_abbr = str(matched.get("home_abbr") or pick.home_team).upper()
+                    pick.game_id = str(matched.get("game_id") or pick.game_id)
+                    pick.match_date = str(matched.get("match_date") or pick.match_date)
+                    pick.matchup = f"{away_abbr} @ {home_abbr}"
+                    pick.tipoff_tsi = str(matched.get("tipoff_tsi") or pick.tipoff_tsi)
+                    pick.away_team = away_abbr
+                    pick.home_team = home_abbr
+
+        _sync_picks(safe_dec)
+        _sync_picks(std_dec)
+
+        # Tartışma Detayları çekmecesi için mevcut formatla %100 uyumlu analyzed_digest üret
+        risk_by_match = {r.matchup.strip().upper(): r for r in critique.trap_matches}
+        votes_by_match: dict[str, list[dict[str, Any]]] = {}
+        for rep in analyst_reports:
+            for sp in rep.top_picks:
+                m_key = sp.matchup.strip().upper()
+                votes_by_match.setdefault(m_key, []).append(
+                    {
+                        "agent_name": rep.agent_name,
+                        "model": rep.model,
+                        "pick": sp.picked_winner,
+                        "home_prob": 50.0,
+                        "confidence": sp.confidence,
+                        "rationale": sp.reason,
+                    }
+                )
+
+        picks_by_match: dict[str, DailyCouponPick] = {}
+        for p in std_dec.selected_picks + safe_dec.selected_picks:
+            picks_by_match[p.matchup.strip().upper()] = p
+
+        analyzed_digest: list[dict[str, Any]] = []
+        for g in upcoming_games:
+            away_abbr = str(g.get("away_abbr") or "").upper()
+            home_abbr = str(g.get("home_abbr") or "").upper()
+            m_key = f"{away_abbr} @ {home_abbr}"
+            m_votes = votes_by_match.get(m_key, [])
+            m_risk = risk_by_match.get(m_key)
+            chosen = picks_by_match.get(m_key)
+            if not m_votes and chosen is None and m_risk is None:
+                continue
+            picked_team = (
+                (home_abbr if chosen.pick_side == "HOME" else away_abbr)
+                if chosen
+                else (m_votes[0]["pick"] if m_votes else home_abbr)
+            )
+            conf_score = (
+                chosen.consensus_score
+                if chosen
+                else int(round((sum(v["confidence"] for v in m_votes) / max(1, len(m_votes))) * 10))
+            )
+            analyzed_digest.append(
+                {
+                    "run_id": "",
+                    "matchup": m_key,
+                    "tipoff_tsi": str(g.get("tipoff_tsi") or ""),
+                    "picked_winner": picked_team,
+                    "confidence_score": conf_score,
+                    "trap_game_risk": m_risk.trap_risk if m_risk else 35,
+                    "executive_summary": (
+                        chosen.short_reason
+                        if chosen
+                        else (m_votes[0]["rationale"] if m_votes else "Toplu konsey taramasında değerlendirildi.")
+                    ),
+                    "contrarian_case": m_risk.warning if m_risk else critique.overall_warning,
+                    "votes": m_votes,
+                }
+            )
+
+        if on_progress:
+            on_progress("Ücretsiz toplu bülten konseyi 8 modelle tamamlandı.", 90, len(analyst_reports))
+
+        return safe_dec, std_dec, analyzed_digest

@@ -25,6 +25,11 @@ from src.schemas import (
     FinalVerdict,
     MatchContext,
     Revision,
+    SlateAnalystReport,
+    SlateCritiqueReport,
+    SlateMatchPick,
+    SlateMatchRisk,
+    SlatePairVerdict,
     TokenUsage,
 )
 
@@ -32,11 +37,43 @@ T = TypeVar("T", bound=BaseModel)
 
 logger = logging.getLogger(__name__)
 
+GEMINI_OPENAI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+GROQ_OPENAI_BASE_URL = "https://api.groq.com/openai/v1"
+
 DEFAULT_SAFETY_FALLBACKS: tuple[str, ...] = (
     "google/gemini-2.5-flash-lite",
     "openai/gpt-4.1-mini",
     "openrouter/auto",
 )
+
+FREE_OPENROUTER_SAFETY_FALLBACKS: tuple[str, ...] = (
+    "google/gemma-4-31b-it:free",
+    "nvidia/nemotron-3.5-lightning:free",
+    "google/gemma-4-26b-a4b-it:free",
+    "openrouter/free",
+)
+
+
+def _clean_provider_key(val: str | None) -> str:
+    raw = str(val or "").strip()
+    if not raw or "BURAYA_API_ANAHTARINIZI_YAZIN" in raw:
+        return ""
+    return raw
+
+
+def is_free_openrouter_model(model_id: str) -> bool:
+    """Yalnızca OpenRouter'ın $0 maliyetli (:free veya openrouter/free) modellerine izin verir."""
+    mid = str(model_id or "").strip()
+    return mid == "openrouter/free" or mid.endswith(":free")
+
+
+def get_free_provider_keys() -> dict[str, bool]:
+    """Tanımlı ücretsiz sağlayıcı API anahtarlarının durumunu döndürür."""
+    return {
+        "openrouter": bool(_clean_provider_key(os.getenv("OPENROUTER_API_KEY"))),
+        "gemini": bool(_clean_provider_key(os.getenv("GEMINI_API_KEY"))),
+        "groq": bool(_clean_provider_key(os.getenv("GROQ_API_KEY"))),
+    }
 
 _THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", flags=re.DOTALL | re.IGNORECASE)
 _CODE_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", flags=re.DOTALL | re.IGNORECASE)
@@ -110,8 +147,10 @@ class OpenRouterClient:
         max_tokens: int = 2048,
         max_concurrency: int | None = None,
         mock_mode: bool = False,
+        free_only: bool = False,
     ) -> None:
         self.mock_mode = mock_mode
+        self.free_only = free_only
         self.timeout_seconds = (
             int(timeout_seconds)
             if timeout_seconds is not None
@@ -126,32 +165,58 @@ class OpenRouterClient:
         )
         self.semaphore = asyncio.Semaphore(max(1, resolved_conc))
 
-        resolved_key = api_key or os.getenv("OPENROUTER_API_KEY", "").strip()
+        or_key = _clean_provider_key(api_key) if api_key else _clean_provider_key(os.getenv("OPENROUTER_API_KEY"))
+        gem_key = _clean_provider_key(os.getenv("GEMINI_API_KEY"))
+        groq_key = _clean_provider_key(os.getenv("GROQ_API_KEY"))
+
         resolved_base = base_url or os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").strip()
         app_name = os.getenv("OPENROUTER_APP_NAME", "NBA Multi-Agent Council").strip()
         site_url = os.getenv("OPENROUTER_SITE_URL", "https://github.com/local/nba-council").strip()
 
-        if not self.mock_mode and (not resolved_key or "BURAYA_API_ANAHTARINIZI_YAZIN" in resolved_key):
-            raise RuntimeError(
-                "OPENROUTER_API_KEY bulunamadı veya örnek değer olarak bırakılmış. "
-                "Canlı mod için .env dosyasına geçerli OpenRouter anahtarınızı ekleyin ya da --mock kullanın."
-            )
-
-        self._client: AsyncOpenAI | None = None
+        self._clients: dict[str, AsyncOpenAI] = {}
         if not self.mock_mode:
-            self._client = AsyncOpenAI(
-                api_key=resolved_key,
-                base_url=resolved_base,
-                timeout=float(self.timeout_seconds),
-                default_headers={
-                    "HTTP-Referer": site_url,
-                    "X-Title": app_name,
-                },
-            )
+            if or_key:
+                self._clients["openrouter"] = AsyncOpenAI(
+                    api_key=or_key,
+                    base_url=resolved_base,
+                    timeout=float(self.timeout_seconds),
+                    default_headers={
+                        "HTTP-Referer": site_url,
+                        "X-Title": app_name,
+                    },
+                )
+            if gem_key:
+                self._clients["gemini"] = AsyncOpenAI(
+                    api_key=gem_key,
+                    base_url=GEMINI_OPENAI_BASE_URL,
+                    timeout=float(self.timeout_seconds),
+                )
+            if groq_key:
+                self._clients["groq"] = AsyncOpenAI(
+                    api_key=groq_key,
+                    base_url=GROQ_OPENAI_BASE_URL,
+                    timeout=float(self.timeout_seconds),
+                )
+
+            if self.free_only and not self._clients:
+                raise RuntimeError(
+                    "Ücretsiz (free) profil için OPENROUTER_API_KEY, GEMINI_API_KEY veya GROQ_API_KEY "
+                    "anahtarlarından en az biri tanımlı olmalıdır."
+                )
+            if not self.free_only and "openrouter" not in self._clients:
+                raise RuntimeError(
+                    "OPENROUTER_API_KEY bulunamadı veya örnek değer olarak bırakılmış. "
+                    "Canlı mod için .env dosyasına geçerli OpenRouter anahtarınızı ekleyin ya da --mock kullanın."
+                )
+
+        self._client: AsyncOpenAI | None = self._clients.get("openrouter")
 
     async def aclose(self) -> None:
-        if self._client is not None:
-            await self._client.close()
+        closed_ids: set[int] = set()
+        for cl in list(self._clients.values()) + ([self._client] if self._client is not None else []):
+            if cl is not None and id(cl) not in closed_ids:
+                closed_ids.add(id(cl))
+                await cl.close()
 
     @staticmethod
     def _build_model_chain(agent: AgentConfig) -> list[str]:
@@ -168,6 +233,66 @@ class OpenRouterClient:
                 chain.append(cleaned)
         return chain
 
+    def _build_provider_chain(self, agent: AgentConfig) -> list[tuple[str, str]]:
+        """Sağlayıcı + model çiftlerinden oluşan yedekli yönlendirme zincirini üretir."""
+        if not self.free_only:
+            return [("openrouter", m) for m in self._build_model_chain(agent)]
+
+        has_or = "openrouter" in self._clients
+        has_gem = "gemini" in self._clients
+        has_groq = "groq" in self._clients
+
+        chain: list[tuple[str, str]] = []
+
+        def _add(provider: str, model_id: str) -> None:
+            mid = str(model_id or "").strip()
+            if not mid:
+                return
+            if provider == "openrouter":
+                if not has_or or not is_free_openrouter_model(mid):
+                    return
+            elif provider == "gemini" and not has_gem:
+                return
+            elif provider == "groq" and not has_groq:
+                return
+            pair = (provider, mid)
+            if pair not in chain:
+                chain.append(pair)
+
+        # Gemini ve/veya Groq tanımlıysa 8 ajanı ücretsiz sağlayıcılar arasında dengeli dağıt
+        gemini_preferred = {
+            "injury_scout": "gemini-2.5-flash",
+            "tactics_expert": "gemini-2.5-flash-lite",
+            "head_coach": "gemini-2.5-flash",
+        }
+        groq_preferred = {
+            "stats_analyst": "llama-3.3-70b-versatile",
+            "market_reader": "qwen/qwen3-32b",
+            "devils_advocate": "llama-3.3-70b-versatile",
+        }
+
+        if has_gem and agent.id in gemini_preferred:
+            _add("gemini", gemini_preferred[agent.id])
+        if has_groq and agent.id in groq_preferred:
+            _add("groq", groq_preferred[agent.id])
+
+        # OpenRouter :free modelleri (yalnızca $0 maliyetli olanlar)
+        for candidate in [agent.model, *(agent.fallback_models or []), agent.fallback_model, *FREE_OPENROUTER_SAFETY_FALLBACKS]:
+            if candidate and is_free_openrouter_model(str(candidate)):
+                _add("openrouter", str(candidate))
+
+        # Ek ücretsiz sağlayıcı yedekleri
+        if has_gem:
+            _add("gemini", "gemini-2.5-flash-lite")
+            _add("gemini", "gemini-2.5-flash")
+        if has_groq:
+            _add("groq", "llama-3.3-70b-versatile")
+            _add("groq", "llama-3.1-8b-instant")
+
+        if not chain and has_or:
+            _add("openrouter", "openrouter/free")
+        return chain
+
     async def complete_structured(
         self,
         agent: AgentConfig,
@@ -175,33 +300,39 @@ class OpenRouterClient:
         user_prompt: str,
         response_model: type[T],
         mock_context: dict[str, Any] | None = None,
+        max_tokens_override: int | None = None,
     ) -> tuple[T, TokenUsage]:
-        """Belirtilen ajanı çağırır ve 404/429/503 hatalarında otomatik yedek modellere geçer."""
+        """Belirtilen ajanı çağırır ve 402/404/429/503 hatalarında otomatik yedek modellere geçer."""
         if self.mock_mode:
             return self._generate_mock_response(agent, response_model, mock_context or {})
 
-        models_to_try = self._build_model_chain(agent)
+        chain = self._build_provider_chain(agent)
         last_error: Exception | None = None
-        for idx, model_name in enumerate(models_to_try):
-            has_fallback = idx < len(models_to_try) - 1
+        for idx, (provider, model_name) in enumerate(chain):
+            has_fallback = idx < len(chain) - 1
             try:
                 return await self._invoke_with_retries(
                     agent=agent,
+                    provider=provider,
                     model_name=model_name,
                     system_prompt=system_prompt,
                     user_prompt=user_prompt,
                     response_model=response_model,
                     has_fallback=has_fallback,
+                    max_tokens_override=max_tokens_override,
                 )
             except Exception as exc:  # noqa: BLE001
                 last_error = exc
                 if has_fallback:
+                    nxt_prov, nxt_model = chain[idx + 1]
                     logger.warning(
-                        "Ajan '%s' modeli (%s) hata verdi (%s). Yedek modele geçiliyor: %s",
+                        "Ajan '%s' (%s/%s) hata verdi (%s). Yedeğe geçiliyor: %s/%s",
                         agent.id,
+                        provider,
                         model_name,
                         exc,
-                        models_to_try[idx + 1],
+                        nxt_prov,
+                        nxt_model,
                     )
 
         raise RuntimeError(f"Ajan '{agent.id}' ({agent.name}) başarısız oldu: {last_error}") from last_error
@@ -209,15 +340,19 @@ class OpenRouterClient:
     async def _invoke_with_retries(
         self,
         agent: AgentConfig,
+        provider: str,
         model_name: str,
         system_prompt: str,
         user_prompt: str,
         response_model: type[T],
         has_fallback: bool = False,
+        max_tokens_override: int | None = None,
     ) -> tuple[T, TokenUsage]:
-        assert self._client is not None
+        client = self._client if (provider == "openrouter" and self._client is not None) else self._clients.get(provider)
+        assert client is not None
         use_json_mode = True
         repair_note = ""
+        req_max_tokens = int(max_tokens_override or self.max_tokens)
 
         for attempt in range(1, self.max_retries + 1):
             start_ts = time.perf_counter()
@@ -229,7 +364,7 @@ class OpenRouterClient:
                 "model": model_name,
                 "messages": messages,
                 "temperature": agent.temperature,
-                "max_tokens": self.max_tokens,
+                "max_tokens": req_max_tokens,
             }
             if use_json_mode:
                 kwargs["response_format"] = {"type": "json_object"}
@@ -237,32 +372,39 @@ class OpenRouterClient:
             try:
                 async with self.semaphore:
                     completion = await asyncio.wait_for(
-                        self._client.chat.completions.create(**kwargs),
+                        client.chat.completions.create(**kwargs),
                         timeout=float(self.timeout_seconds),
                     )
 
                 latency_ms = int((time.perf_counter() - start_ts) * 1000)
                 content = completion.choices[0].message.content or ""
-                usage = self._build_usage(agent, model_name, completion.usage, latency_ms)
+                display_model = model_name if provider == "openrouter" else f"{provider}/{model_name}"
+                usage = self._build_usage(agent, display_model, completion.usage, latency_ms, force_zero_cost=self.free_only)
 
                 payload = extract_json_payload(content)
                 validated = response_model.model_validate(payload)
                 return validated, usage
 
             except APIStatusError as exc:
-                # Bazı reasoning modelleri response_format={"type":"json_object"} parametresini reddeder
                 if exc.status_code == 400 and use_json_mode:
                     use_json_mode = False
                     continue
-                # 404 veya yedek model varken 429/500/502/503/504 için beklemeden anında yedek modele geç
-                if exc.status_code == 404 or (has_fallback and exc.status_code in (429, 500, 502, 503, 504)):
+                # 402 (yetersiz bakiye) veya 404 (model yok) için beklemeden hemen sıradaki ücretsiz yedeğe geç
+                if exc.status_code in (402, 404):
                     raise
-                if exc.status_code in (429, 500, 502, 503, 504) and attempt < self.max_retries:
-                    await asyncio.sleep(min(2**attempt, 8))
-                    continue
+                if exc.status_code in (429, 500, 502, 503, 504):
+                    if has_fallback:
+                        if self.free_only:
+                            await asyncio.sleep(2.0)
+                        raise
+                    if attempt < self.max_retries:
+                        await asyncio.sleep(min(2**attempt, 8))
+                        continue
                 raise
             except (APITimeoutError, asyncio.TimeoutError, TimeoutError, APIConnectionError, RateLimitError):
                 if has_fallback:
+                    if self.free_only:
+                        await asyncio.sleep(2.0)
                     raise
                 if attempt < self.max_retries:
                     await asyncio.sleep(min(2**attempt, 8))
@@ -277,30 +419,39 @@ class OpenRouterClient:
                     continue
                 raise
 
-        raise RuntimeError(f"Model '{model_name}' için maksimum deneme sayısı aşıldı.")
+        raise RuntimeError(f"Model '{provider}/{model_name}' için maksimum deneme sayısı aşıldı.")
 
     @staticmethod
-    def _build_usage(agent: AgentConfig, model_name: str, raw_usage: Any, latency_ms: int) -> TokenUsage:
+    def _build_usage(
+        agent: AgentConfig,
+        model_name: str,
+        raw_usage: Any,
+        latency_ms: int,
+        force_zero_cost: bool = False,
+    ) -> TokenUsage:
         prompt_tokens = int(getattr(raw_usage, "prompt_tokens", 0) or 0) if raw_usage else 0
         completion_tokens = int(getattr(raw_usage, "completion_tokens", 0) or 0) if raw_usage else 0
         total_tokens = int(getattr(raw_usage, "total_tokens", prompt_tokens + completion_tokens) or 0)
 
-        explicit_cost: float | None = None
-        if raw_usage is not None:
-            raw_dict = raw_usage.model_dump() if hasattr(raw_usage, "model_dump") else {}
-            if isinstance(raw_dict, dict) and raw_dict.get("cost") is not None:
-                try:
-                    explicit_cost = float(raw_dict["cost"])
-                except (TypeError, ValueError):
-                    explicit_cost = None
-
-        if explicit_cost is None:
-            estimated = (prompt_tokens / 1_000_000) * agent.input_cost_per_1m + (
-                completion_tokens / 1_000_000
-            ) * agent.output_cost_per_1m
-            cost_usd = round(estimated, 6)
+        if force_zero_cost:
+            cost_usd = 0.0
         else:
-            cost_usd = round(explicit_cost, 6)
+            explicit_cost: float | None = None
+            if raw_usage is not None:
+                raw_dict = raw_usage.model_dump() if hasattr(raw_usage, "model_dump") else {}
+                if isinstance(raw_dict, dict) and raw_dict.get("cost") is not None:
+                    try:
+                        explicit_cost = float(raw_dict["cost"])
+                    except (TypeError, ValueError):
+                        explicit_cost = None
+
+            if explicit_cost is None:
+                estimated = (prompt_tokens / 1_000_000) * agent.input_cost_per_1m + (
+                    completion_tokens / 1_000_000
+                ) * agent.output_cost_per_1m
+                cost_usd = round(estimated, 6)
+            else:
+                cost_usd = round(explicit_cost, 6)
 
         return TokenUsage(
             prompt_tokens=prompt_tokens,
@@ -668,5 +819,111 @@ class OpenRouterClient:
                 council_summary=summary,
             )
             return decision, usage  # type: ignore[return-value]
+
+        if response_model is SlateAnalystReport:
+            games = mock_context.get("games") or []
+            top_picks: list[SlateMatchPick] = []
+            for g in games[:4]:
+                h = str(g.get("home_abbr") or "BOS")
+                a = str(g.get("away_abbr") or "LAL")
+                od = g.get("odds_decimal") or {}
+                ms1 = float(od.get("ms1_decimal") or 1.65)
+                ms2 = float(od.get("ms2_decimal") or 2.25)
+                fav = h if ms1 <= ms2 else a
+                top_picks.append(
+                    SlateMatchPick(
+                        matchup=f"{a} @ {h}",
+                        picked_winner=fav,
+                        confidence=8 if ms1 < 1.7 else 7,
+                        bet_lean=f"{fav} Kazanır (MS)",
+                        reason=f"{agent.name} değerlendirmesinde {fav} tarafı öne çıkıyor.",
+                    )
+                )
+            avoid = [f"{g.get('away_abbr', '?')} @ {g.get('home_abbr', '?')}" for g in games[4:5]]
+            rep = SlateAnalystReport(
+                agent_id=agent.id,
+                agent_name=agent.name,
+                model=usage.model_used,
+                top_picks=top_picks,
+                avoid_matches=avoid,
+                slate_note=f"{agent.name} toplu bültende {len(top_picks)} öne çıkan eşleşme belirledi.",
+                usage=usage,
+            )
+            return rep, usage  # type: ignore[return-value]
+
+        if response_model is SlateCritiqueReport:
+            games = mock_context.get("games") or []
+            traps = [
+                SlateMatchRisk(
+                    matchup=f"{g.get('away_abbr', '?')} @ {g.get('home_abbr', '?')}",
+                    trap_risk=72 if idx >= 2 else 28,
+                    warning="Rotasyon veya yakın oran nedeniyle dikkatli olunmalı." if idx >= 2 else "Makul favori riski.",
+                )
+                for idx, g in enumerate(games[:5])
+            ]
+            crit = SlateCritiqueReport(
+                agent_id=agent.id,
+                model=usage.model_used,
+                trap_matches=traps,
+                overrated_picks=[],
+                overall_warning="Sakatlık belirsizliği olan maçları Güvenli kupon dışında bırakın.",
+                usage=usage,
+            )
+            return crit, usage  # type: ignore[return-value]
+
+        if response_model is SlatePairVerdict:
+            games = mock_context.get("games") or []
+            def _to_pick(g: dict[str, Any], prefer_ms: bool = True) -> DailyCouponPick:
+                h = str(g.get("home_abbr") or "BOS")
+                a = str(g.get("away_abbr") or "LAL")
+                od = g.get("odds_decimal") or {}
+                ms1 = float(od.get("ms1_decimal") or 1.65)
+                ms2 = float(od.get("ms2_decimal") or 2.25)
+                is_home = ms1 <= ms2
+                fav = h if is_home else a
+                chosen_odds = ms1 if is_home else ms2
+                return DailyCouponPick(
+                    game_id=str(g.get("game_id") or f"{a}@{h}"),
+                    run_id="",
+                    match_date=str(g.get("match_date") or ""),
+                    matchup=f"{a} @ {h}",
+                    tipoff_tsi=str(g.get("tipoff_tsi") or ""),
+                    away_team=a,
+                    home_team=h,
+                    market_type="MS",
+                    selection=f"{fav} Kazanır (MS)",
+                    pick_side="HOME" if is_home else "AWAY",
+                    line_value=None,
+                    odds=round(max(1.05, chosen_odds), 2),
+                    consensus_score=84 if prefer_ms else 76,
+                    short_reason=f"Toplu bülten değerlendirmesinde {fav} öne çıktı.",
+                )
+            safe_picks = [_to_pick(g, True) for g in games[: min(2, len(games))]]
+            std_picks = [_to_pick(g, False) for g in games[: min(3, len(games))]]
+            elims = [
+                EliminatedMatch(matchup=f"{g.get('away_abbr', '?')} @ {g.get('home_abbr', '?')}", reason="Risk skoru daha yüksek.")
+                for g in games[min(3, len(games)) : min(5, len(games))]
+            ]
+            pair_verdict = SlatePairVerdict(
+                safe_coupon=DailyCouponDecision(
+                    title="Güvenli Kupon (100 TL)",
+                    risk_mode="safe",
+                    confidence_score=84,
+                    selected_picks=safe_picks,
+                    eliminated_matches=elims,
+                    council_summary="Ücretsiz toplu bülten konseyi 8 modelle en güvenli seçimleri bir araya getirdi.",
+                ),
+                standard_coupon=DailyCouponDecision(
+                    title="Standart Kupon (50 TL)",
+                    risk_mode="standard",
+                    confidence_score=76,
+                    selected_picks=std_picks,
+                    eliminated_matches=elims,
+                    council_summary="Orta-yüksek oranlı kombine önerisi toplu bülten analizinden oluşturuldu.",
+                ),
+                eliminated_matches=elims,
+                usage=usage,
+            )
+            return pair_verdict, usage  # type: ignore[return-value]
 
         raise ValueError(f"Desteklenmeyen mock şeması: {response_model}")

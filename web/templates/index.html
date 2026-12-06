@@ -178,12 +178,18 @@
             <p class="mt-0.5 text-xs text-slate-400">Bülten ve oranlar daima gerçektir; Mock Mod yalnızca AI tartışmasını simüle eder.</p>
           </div>
 
-          <div class="rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs">
+          <div class="rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs space-y-2.5">
             <div class="flex items-center justify-between">
               <span class="text-slate-400">OpenRouter Anahtarı:</span>
               <span id="set-openrouter-masked" class="font-mono-num font-semibold text-white">-</span>
             </div>
-            <div class="mt-2.5 flex gap-2">
+            <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span class="text-slate-400">Ücretsiz Sağlayıcılar:</span>
+              <span id="set-prov-openrouter" class="rounded bg-slate-800 px-2 py-0.5 font-semibold text-slate-300">OpenRouter: -</span>
+              <span id="set-prov-gemini" class="rounded bg-slate-800 px-2 py-0.5 font-semibold text-slate-300">Gemini: -</span>
+              <span id="set-prov-groq" class="rounded bg-slate-800 px-2 py-0.5 font-semibold text-slate-300">Groq: -</span>
+            </div>
+            <div class="flex gap-2">
               <input id="set-openrouter-input" type="password" placeholder="Yeni sk-or-v1-... anahtarı girin"
                 class="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:border-orange-500 focus:outline-none" />
               <button onclick="saveOpenRouterKey()" class="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-700">
@@ -202,6 +208,7 @@
               <label class="mb-1 block text-slate-400">Model Profili</label>
               <select id="set-profile" onchange="onSettingsControlChange()"
                 class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-semibold text-orange-300">
+                <option value="free">Free ($0 Ücretsiz)</option>
                 <option value="budget">Budget (Ekonomik)</option>
                 <option value="production">Production (Tam Güç)</option>
               </select>
@@ -225,11 +232,6 @@
             <button onclick="refreshOddsNow()" class="rounded-lg border border-orange-500/40 bg-orange-500/15 px-3 py-1.5 text-xs font-semibold text-orange-300 hover:bg-orange-500/25">
               Oranları Güncelle
             </button>
-          </div>
-
-          <div class="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2.5 text-xs">
-            <span class="text-slate-400">Panel Şifre Koruması (PANEL_PASSWORD):</span>
-            <span id="set-panel-auth-status" class="rounded-md bg-slate-800 px-2 py-0.5 text-[11px] font-bold text-slate-300">-</span>
           </div>
 
           <div class="grid grid-cols-2 gap-3 text-xs">
