@@ -38,6 +38,7 @@ class AgentConfig(BaseModel):
     phase: Literal["analyst", "critic", "judge"]
     model: str
     fallback_model: str | None = None
+    fallback_models: list[str] = Field(default_factory=list)
     temperature: float = 0.3
     weight: float = 1.0
     prompt_file: str
@@ -50,6 +51,7 @@ class ProfileAgentOverride(BaseModel):
 
     model: str
     fallback_model: str | None = None
+    fallback_models: list[str] | None = None
     input_cost_per_1m: float | None = None
     output_cost_per_1m: float | None = None
 
@@ -78,11 +80,18 @@ class CouncilConfig(BaseModel):
             if ov is None:
                 updated_agents.append(agent.model_copy(deep=True))
             else:
+                fb_models = list(ov.fallback_models) if ov.fallback_models is not None else list(agent.fallback_models)
+                fb_single = (
+                    ov.fallback_model
+                    if ov.fallback_model is not None
+                    else (fb_models[0] if fb_models else agent.fallback_model)
+                )
                 updated_agents.append(
                     agent.model_copy(
                         update={
                             "model": ov.model,
-                            "fallback_model": ov.fallback_model if ov.fallback_model is not None else agent.fallback_model,
+                            "fallback_model": fb_single,
+                            "fallback_models": fb_models,
                             "input_cost_per_1m": (
                                 ov.input_cost_per_1m if ov.input_cost_per_1m is not None else agent.input_cost_per_1m
                             ),

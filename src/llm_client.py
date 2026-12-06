@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import time
@@ -28,6 +29,14 @@ from src.schemas import (
 )
 
 T = TypeVar("T", bound=BaseModel)
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_SAFETY_FALLBACKS: tuple[str, ...] = (
+    "google/gemini-3.1-flash-lite",
+    "openai/gpt-5-mini",
+    "openrouter/auto",
+)
 
 _THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", flags=re.DOTALL | re.IGNORECASE)
 _CODE_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", flags=re.DOTALL | re.IGNORECASE)
@@ -135,6 +144,21 @@ class OpenRouterClient:
         if self._client is not None:
             await self._client.close()
 
+    @staticmethod
+    def _build_model_chain(agent: AgentConfig) -> list[str]:
+        """Birincil model + ajana özel fallback_models + emniyet zincirini tekilleştirilmiş sırayla üretir."""
+        chain: list[str] = []
+        candidates: list[str] = [agent.model]
+        candidates.extend(agent.fallback_models or [])
+        if agent.fallback_model:
+            candidates.append(agent.fallback_model)
+        candidates.extend(DEFAULT_SAFETY_FALLBACKS)
+        for item in candidates:
+            cleaned = str(item or "").strip()
+            if cleaned and cleaned not in chain:
+                chain.append(cleaned)
+        return chain
+
     async def complete_structured(
         self,
         agent: AgentConfig,
@@ -143,16 +167,14 @@ class OpenRouterClient:
         response_model: type[T],
         mock_context: dict[str, Any] | None = None,
     ) -> tuple[T, TokenUsage]:
-        """Belirtilen ajanı çağırır ve yanıtı Pydantic şemasına göre doğrular."""
+        """Belirtilen ajanı çağırır ve 404/429/503 hatalarında otomatik yedek modellere geçer."""
         if self.mock_mode:
             return self._generate_mock_response(agent, response_model, mock_context or {})
 
-        models_to_try = [agent.model]
-        if agent.fallback_model and agent.fallback_model != agent.model:
-            models_to_try.append(agent.fallback_model)
-
+        models_to_try = self._build_model_chain(agent)
         last_error: Exception | None = None
-        for model_name in models_to_try:
+        for idx, model_name in enumerate(models_to_try):
+            has_fallback = idx < len(models_to_try) - 1
             try:
                 return await self._invoke_with_retries(
                     agent=agent,
@@ -160,9 +182,18 @@ class OpenRouterClient:
                     system_prompt=system_prompt,
                     user_prompt=user_prompt,
                     response_model=response_model,
+                    has_fallback=has_fallback,
                 )
             except Exception as exc:  # noqa: BLE001
                 last_error = exc
+                if has_fallback:
+                    logger.warning(
+                        "Ajan '%s' modeli (%s) hata verdi (%s). Yedek modele geçiliyor: %s",
+                        agent.id,
+                        model_name,
+                        exc,
+                        models_to_try[idx + 1],
+                    )
 
         raise RuntimeError(f"Ajan '{agent.id}' ({agent.name}) başarısız oldu: {last_error}") from last_error
 
@@ -173,6 +204,7 @@ class OpenRouterClient:
         system_prompt: str,
         user_prompt: str,
         response_model: type[T],
+        has_fallback: bool = False,
     ) -> tuple[T, TokenUsage]:
         assert self._client is not None
         use_json_mode = True
@@ -210,13 +242,21 @@ class OpenRouterClient:
                 if exc.status_code == 400 and use_json_mode:
                     use_json_mode = False
                     continue
-                if exc.status_code in (429, 500, 502, 503, 504) and attempt < self.max_retries:
-                    await asyncio.sleep(min(2**attempt, 8))
-                    continue
+                # 404 (kaldırılmış/bulunamayan model) için beklemeden sıradaki yedek modele geç
+                if exc.status_code == 404:
+                    raise
+                if exc.status_code in (429, 500, 502, 503, 504):
+                    if has_fallback and attempt >= 2:
+                        raise
+                    if attempt < self.max_retries:
+                        await asyncio.sleep(1.5 if has_fallback else min(2**attempt, 8))
+                        continue
                 raise
             except (APITimeoutError, APIConnectionError, RateLimitError):
+                if has_fallback and attempt >= 2:
+                    raise
                 if attempt < self.max_retries:
-                    await asyncio.sleep(min(2**attempt, 8))
+                    await asyncio.sleep(1.5 if has_fallback else min(2**attempt, 8))
                     continue
                 raise
             except (ValueError, ValidationError) as exc:
