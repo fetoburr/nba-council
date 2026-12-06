@@ -13,6 +13,7 @@ import httpx
 from dotenv import load_dotenv
 
 THE_ODDS_API_URL = "https://api.the-odds-api.com/v4/sports/basketball_nba/odds"
+THE_ODDS_API_SCORES_URL = "https://api.the-odds-api.com/v4/sports/basketball_nba/scores/"
 TSI_TZ = timezone(timedelta(hours=3))
 
 # 30 NBA takımı için ESPN + The Odds API + kısaltma eşleştirme tablosu
@@ -181,7 +182,7 @@ class OddsProvider:
 
     def _get_api_key(self) -> str:
         if self.env_path.exists():
-            load_dotenv(self.env_path, override=True)
+            load_dotenv(self.env_path, override=False)
         return os.getenv("THE_ODDS_API_KEY", "").strip()
 
     def _get_meta(self) -> dict[str, Any]:
@@ -574,3 +575,102 @@ class OddsProvider:
             if exact:
                 return exact[0]
         return candidates[0]
+
+    async def get_scores(self, days_from: int = 3) -> tuple[list[dict[str, Any]], str | None]:
+        """The Odds API Scores ucundan son günlerin FINAL ve canlı NBA skorlarını çeker."""
+        api_key = self._get_api_key()
+        if not api_key:
+            return [], "THE_ODDS_API_KEY tanımlı değil."
+
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+                resp = await client.get(
+                    THE_ODDS_API_SCORES_URL,
+                    params={
+                        "apiKey": api_key,
+                        "daysFrom": max(1, min(3, int(days_from))),
+                    },
+                )
+                resp.raise_for_status()
+                events = resp.json()
+
+            rem_hdr = resp.headers.get("x-requests-remaining")
+            used_hdr = resp.headers.get("x-requests-used")
+            if rem_hdr is not None or used_hdr is not None:
+                remaining = int(float(rem_hdr)) if rem_hdr is not None else None
+                used = int(float(used_hdr)) if used_hdr is not None else None
+                with self._connect() as conn:
+                    conn.execute(
+                        """
+                        UPDATE odds_meta
+                        SET requests_remaining = COALESCE(?, requests_remaining),
+                            requests_used = COALESCE(?, requests_used)
+                        WHERE id = 1
+                        """,
+                        (remaining, used),
+                    )
+
+            games: list[dict[str, Any]] = []
+            for ev in events or []:
+                home_team = str(ev.get("home_team") or "")
+                away_team = str(ev.get("away_team") or "")
+                home_abbr = normalize_team_to_abbr(home_team)
+                away_abbr = normalize_team_to_abbr(away_team)
+                commence_time = str(ev.get("commence_time") or "")
+
+                ist_date = datetime.now(TSI_TZ).strftime("%Y-%m-%d")
+                tipoff_tsi = "Bilinmiyor"
+                if commence_time:
+                    try:
+                        dt_ist = datetime.fromisoformat(commence_time.replace("Z", "+00:00")).astimezone(TSI_TZ)
+                        ist_date = dt_ist.strftime("%Y-%m-%d")
+                        tipoff_tsi = dt_ist.strftime("%d.%m.%Y %H:%M TSİ")
+                    except ValueError:
+                        pass
+
+                home_score: int | None = None
+                away_score: int | None = None
+                for sc in ev.get("scores") or []:
+                    sc_abbr = normalize_team_to_abbr(str(sc.get("name") or ""))
+                    raw_val = sc.get("score")
+                    try:
+                        val = int(float(str(raw_val))) if raw_val is not None else None
+                    except (TypeError, ValueError):
+                        val = None
+                    if sc_abbr == home_abbr:
+                        home_score = val
+                    elif sc_abbr == away_abbr:
+                        away_score = val
+
+                completed = bool(ev.get("completed"))
+                if completed:
+                    state = "FINAL"
+                    status_txt = "Final (The Odds API)"
+                elif home_score is not None and away_score is not None:
+                    state = "IN_PROGRESS"
+                    status_txt = "Canlı (The Odds API)"
+                else:
+                    state = "SCHEDULED"
+                    status_txt = "Planlandı (The Odds API)"
+
+                games.append(
+                    {
+                        "game_id": str(ev.get("id") or f"{away_abbr}@{home_abbr}:{ist_date}"),
+                        "espn_date": ist_date,
+                        "match_date": ist_date,
+                        "away_abbr": away_abbr,
+                        "away_name": away_team or away_abbr,
+                        "away_score": away_score,
+                        "home_abbr": home_abbr,
+                        "home_name": home_team or home_abbr,
+                        "home_score": home_score,
+                        "tipoff_utc_iso": commence_time,
+                        "tipoff_tsi": tipoff_tsi,
+                        "state": state,
+                        "status": status_txt,
+                        "completed": completed,
+                    }
+                )
+            return games, None
+        except Exception as exc:  # noqa: BLE001
+            return [], f"The Odds API Scores isteği başarısız oldu: {exc}"

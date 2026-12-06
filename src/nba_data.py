@@ -16,6 +16,26 @@ ESPN_SCOREBOARD_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/
 ESPN_SUMMARY_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary"
 ESPN_TEAM_SCHEDULE_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams/{team_id}/schedule"
 ESPN_NEWS_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/news"
+NBA_CDN_SCOREBOARD_URL = "https://cdn.nba.com/static/json/liveData/scoreboard/todaysScoreboard_00.json"
+
+ESPN_BROWSER_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept": "application/json",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Referer": "https://www.espn.com/",
+    "Origin": "https://www.espn.com",
+}
+
+NBA_CDN_HEADERS = {
+    "User-Agent": ESPN_BROWSER_HEADERS["User-Agent"],
+    "Accept": "application/json",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Referer": "https://www.nba.com/",
+    "Origin": "https://www.nba.com",
+}
 
 ET_TZ = ZoneInfo("America/New_York")
 IST_TZ = ZoneInfo("Europe/Istanbul")
@@ -283,19 +303,141 @@ class NBADataCollector:
             return f"{clean[:4]}-{clean[4:6]}-{clean[6:8]}"
         return date_str
 
-    async def _load_odds_map(self) -> tuple[dict[tuple[str, str], dict[str, Any]], list[dict[str, Any]]]:
+    def _espn_client(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            timeout=self.timeout_seconds,
+            headers=ESPN_BROWSER_HEADERS,
+            follow_redirects=True,
+        )
+
+    async def _load_odds_map(
+        self, force_refresh: bool = False
+    ) -> tuple[dict[tuple[str, str], dict[str, Any]], list[dict[str, Any]], str | None]:
         """The Odds API önbelleğinden (veya taze ise tek sorgudan) gerçek oranları yükler."""
         try:
-            bundle = await self.odds_provider.get_all_odds(force_refresh=False)
+            bundle = await self.odds_provider.get_all_odds(force_refresh=force_refresh)
             matches = bundle.get("matches", [])
             by_pair: dict[tuple[str, str], dict[str, Any]] = {}
             for item in matches:
                 pair = (str(item.get("away_abbr") or "").upper(), str(item.get("home_abbr") or "").upper())
                 if pair not in by_pair:
                     by_pair[pair] = item
-            return by_pair, matches
-        except Exception:  # noqa: BLE001
-            return {}, []
+            return by_pair, matches, bundle.get("error")
+        except Exception as exc:  # noqa: BLE001
+            return {}, [], str(exc)
+
+    @staticmethod
+    def _odds_matches_to_games(
+        odds_matches: list[dict[str, Any]],
+        window_start: datetime | None = None,
+        window_end: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        games: list[dict[str, Any]] = []
+        for m in odds_matches:
+            commence = str(m.get("commence_time") or "")
+            _, tipoff_tsi, ist_date = _format_tipoff(commence)
+            if commence and window_start is not None and window_end is not None:
+                try:
+                    dt_ist = datetime.fromisoformat(commence.replace("Z", "+00:00")).astimezone(IST_TZ)
+                    if not (window_start <= dt_ist <= window_end):
+                        continue
+                except ValueError:
+                    pass
+            home_abbr = str(m.get("home_abbr") or "")
+            away_abbr = str(m.get("away_abbr") or "")
+            games.append(
+                {
+                    "game_id": str(m.get("event_id") or m.get("match_key") or ""),
+                    "espn_date": ist_date,
+                    "match_date": ist_date,
+                    "away_abbr": away_abbr,
+                    "away_name": str(m.get("away_team") or away_abbr),
+                    "away_record": "-",
+                    "away_score": None,
+                    "home_abbr": home_abbr,
+                    "home_name": str(m.get("home_team") or home_abbr),
+                    "home_record": "-",
+                    "home_score": None,
+                    "tipoff_utc_iso": commence,
+                    "tipoff_tsi": tipoff_tsi,
+                    "spread": f"{home_abbr} {m['home_spread']:+.1f}" if m.get("home_spread") is not None else "-",
+                    "over_under": m.get("over_under"),
+                    "state": "SCHEDULED",
+                    "status": "Planlandı (The Odds API)",
+                    "completed": False,
+                    "odds_decimal": m,
+                }
+            )
+        return games
+
+    async def _fetch_nba_cdn_games(
+        self,
+        odds_by_pair: dict[tuple[str, str], dict[str, Any]] | None = None,
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """Resmi NBA CDN (todaysScoreboard_00.json) üzerinden günün maç ve skorlarını çeker."""
+        try:
+            async with httpx.AsyncClient(
+                timeout=self.timeout_seconds,
+                headers=NBA_CDN_HEADERS,
+                follow_redirects=True,
+            ) as client:
+                resp = await client.get(NBA_CDN_SCOREBOARD_URL)
+                resp.raise_for_status()
+                payload = resp.json()
+
+            sb = payload.get("scoreboard") or {}
+            games: list[dict[str, Any]] = []
+            for g in sb.get("games") or []:
+                home_raw = g.get("homeTeam") or {}
+                away_raw = g.get("awayTeam") or {}
+                home_abbr = normalize_team_to_abbr(str(home_raw.get("teamTricode") or home_raw.get("teamName") or ""))
+                away_abbr = normalize_team_to_abbr(str(away_raw.get("teamTricode") or away_raw.get("teamName") or ""))
+                commence = str(g.get("gameTimeUTC") or "")
+                _, tipoff_tsi, ist_date = _format_tipoff(commence)
+
+                g_status = int(g.get("gameStatus") or 1)
+                if g_status == 3:
+                    state = "FINAL"
+                elif g_status == 2:
+                    state = "IN_PROGRESS"
+                else:
+                    state = "SCHEDULED"
+
+                h_score = _parse_int(home_raw.get("score")) if g_status in (2, 3) else None
+                a_score = _parse_int(away_raw.get("score")) if g_status in (2, 3) else None
+
+                matched_odds = (odds_by_pair or {}).get((away_abbr, home_abbr)) or {}
+                spread_str = (
+                    f"{home_abbr} {matched_odds['home_spread']:+.1f}"
+                    if matched_odds.get("home_spread") is not None
+                    else "-"
+                )
+                games.append(
+                    {
+                        "game_id": str(g.get("gameId") or f"{away_abbr}@{home_abbr}:{ist_date}"),
+                        "espn_date": str(sb.get("gameDate") or ist_date),
+                        "match_date": ist_date,
+                        "away_abbr": away_abbr,
+                        "away_name": f"{away_raw.get('teamCity', '')} {away_raw.get('teamName', '')}".strip() or away_abbr,
+                        "away_record": f"{away_raw.get('wins', 0)}-{away_raw.get('losses', 0)}" if "wins" in away_raw else "-",
+                        "away_score": a_score,
+                        "home_abbr": home_abbr,
+                        "home_name": f"{home_raw.get('teamCity', '')} {home_raw.get('teamName', '')}".strip() or home_abbr,
+                        "home_record": f"{home_raw.get('wins', 0)}-{home_raw.get('losses', 0)}" if "wins" in home_raw else "-",
+                        "home_score": h_score,
+                        "tipoff_utc_iso": commence,
+                        "tipoff_tsi": tipoff_tsi,
+                        "spread": spread_str,
+                        "over_under": matched_odds.get("over_under"),
+                        "state": state,
+                        "status": str(g.get("gameStatusText") or "Planlandı"),
+                        "completed": state == "FINAL",
+                        "odds_decimal": matched_odds,
+                    }
+                )
+            return games, None
+        except Exception as exc:  # noqa: BLE001
+            return [], f"NBA CDN skor/bülten hatası: {exc}"
 
     def _parse_espn_event(
         self,
@@ -366,22 +508,48 @@ class NBADataCollector:
         }
 
     async def list_games(self, date_str: str | None = None) -> list[dict[str, Any]]:
-        """Belirtilen ET/TSİ tarihi için ESPN NBA maç bültenini gerçek veriden döndürür."""
+        """Belirtilen ET/TSİ tarihi için ESPN (hata halinde The Odds API + NBA CDN) NBA maç bültenini döndürür."""
         espn_date = self._normalize_espn_date(date_str)
         iso_date = self._format_iso_date(espn_date)
-        odds_by_pair, _ = await self._load_odds_map()
+        odds_by_pair, odds_matches, _ = await self._load_odds_map(force_refresh=False)
 
-        async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
-            resp = await client.get(ESPN_SCOREBOARD_URL, params={"dates": espn_date})
-            resp.raise_for_status()
-            data = resp.json()
+        try:
+            async with self._espn_client() as client:
+                resp = await client.get(ESPN_SCOREBOARD_URL, params={"dates": espn_date})
+                resp.raise_for_status()
+                data = resp.json()
 
-        games: list[dict[str, Any]] = []
-        for ev in data.get("events") or []:
-            parsed = self._parse_espn_event(ev, iso_date, odds_by_pair)
-            if parsed is not None:
-                games.append(parsed)
-        return games
+            games: list[dict[str, Any]] = []
+            for ev in data.get("events") or []:
+                parsed = self._parse_espn_event(ev, iso_date, odds_by_pair)
+                if parsed is not None:
+                    games.append(parsed)
+            if games:
+                return games
+        except Exception:  # noqa: BLE001
+            pass
+
+        # Yedek 1: The Odds API Scores + Odds
+        scores_games, _ = await self.odds_provider.get_scores(days_from=3)
+        fallback_games = [
+            g for g in scores_games
+            if not date_str or g.get("match_date") == iso_date
+        ]
+        if not fallback_games:
+            odds_games = self._odds_matches_to_games(odds_matches)
+            fallback_games = [
+                g for g in odds_games
+                if not date_str or g.get("match_date") == iso_date
+            ]
+
+        # Yedek 2: Resmi NBA CDN
+        if not fallback_games:
+            cdn_games, _ = await self._fetch_nba_cdn_games(odds_by_pair)
+            fallback_games = [
+                g for g in cdn_games
+                if not date_str or g.get("match_date") == iso_date or g.get("espn_date") == iso_date
+            ]
+        return fallback_games
 
     async def fetch_scoreboard_window(
         self,
@@ -392,12 +560,12 @@ class NBADataCollector:
         anchor_et: date = datetime.now(ET_TZ).date()
         target_dates = [anchor_et + timedelta(days=offset) for offset in range(-days_back, days_forward + 1)]
 
-        odds_by_pair, _ = await self._load_odds_map()
+        odds_by_pair, _, _ = await self._load_odds_map(force_refresh=False)
         seen_ids: set[str] = set()
         merged: list[dict[str, Any]] = []
         errors: list[str] = []
 
-        async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+        async with self._espn_client() as client:
             for d_obj in target_dates:
                 espn_d = d_obj.strftime("%Y%m%d")
                 iso_d = d_obj.strftime("%Y-%m-%d")
@@ -415,6 +583,8 @@ class NBADataCollector:
                         merged.append(parsed)
                 except httpx.HTTPStatusError as exc:
                     errors.append(f"ESPN Scoreboard HTTP {exc.response.status_code} ({iso_d})")
+                    if exc.response.status_code in (403, 429):
+                        break
                 except Exception as exc:  # noqa: BLE001
                     errors.append(f"ESPN Scoreboard bağlantı hatası ({iso_d}): {exc}")
 
@@ -423,7 +593,7 @@ class NBADataCollector:
 
     async def fetch_upcoming_games(self, hours_ahead: int = 36) -> tuple[list[dict[str, Any]], list[str]]:
         """TSİ'ye göre yaklaşan 24-36 saat içindeki gerçek SCHEDULED + IN_PROGRESS NBA maçlarını döndürür."""
-        all_games, errors = await self.fetch_scoreboard_window(days_back=1, days_forward=1)
+        all_games, espn_errors = await self.fetch_scoreboard_window(days_back=1, days_forward=1)
         now_ist = datetime.now(IST_TZ)
         window_start = now_ist - timedelta(hours=3)
         window_end = now_ist + timedelta(hours=hours_ahead)
@@ -447,59 +617,50 @@ class NBADataCollector:
             else:
                 upcoming.append(g)
 
-        # ESPN erişilemezse veya boş dönerse The Odds API gerçek bültenini yedek olarak kullan
+        errors = list(espn_errors)
+        # ESPN erişilemezse veya boş dönerse The Odds API gerçek bültenini ve NBA CDN'i yedek olarak kullan
         if not upcoming:
-            _, odds_matches = await self._load_odds_map()
-            for m in odds_matches:
-                commence = str(m.get("commence_time") or "")
-                _, tipoff_tsi, ist_date = _format_tipoff(commence)
-                if commence:
-                    try:
-                        dt_ist = datetime.fromisoformat(commence.replace("Z", "+00:00")).astimezone(IST_TZ)
-                        if not (window_start <= dt_ist <= window_end):
-                            continue
-                    except ValueError:
-                        pass
-                home_abbr = str(m.get("home_abbr") or "")
-                away_abbr = str(m.get("away_abbr") or "")
-                upcoming.append(
-                    {
-                        "game_id": str(m.get("event_id") or m.get("match_key") or ""),
-                        "espn_date": ist_date,
-                        "match_date": ist_date,
-                        "away_abbr": away_abbr,
-                        "away_name": str(m.get("away_team") or away_abbr),
-                        "away_record": "-",
-                        "away_score": None,
-                        "home_abbr": home_abbr,
-                        "home_name": str(m.get("home_team") or home_abbr),
-                        "home_record": "-",
-                        "home_score": None,
-                        "tipoff_utc_iso": commence,
-                        "tipoff_tsi": tipoff_tsi,
-                        "spread": f"{home_abbr} {m['home_spread']:+.1f}" if m.get("home_spread") is not None else "-",
-                        "over_under": m.get("over_under"),
-                        "state": "SCHEDULED",
-                        "status": "Planlandı (The Odds API)",
-                        "completed": False,
-                        "odds_decimal": m,
-                    }
-                )
+            odds_by_pair, odds_matches, odds_err = await self._load_odds_map(force_refresh=False)
+            if not odds_matches and not odds_err:
+                odds_by_pair, odds_matches, odds_err = await self._load_odds_map(force_refresh=True)
+
+            upcoming = self._odds_matches_to_games(odds_matches, window_start=window_start, window_end=window_end)
+            if odds_err and not upcoming:
+                errors.append(odds_err)
+
+            if not upcoming:
+                cdn_games, cdn_err = await self._fetch_nba_cdn_games(odds_by_pair)
+                for cg in cdn_games:
+                    if cg.get("state") != "FINAL":
+                        upcoming.append(cg)
+                if cdn_err and not upcoming:
+                    errors.append(cdn_err)
 
         upcoming.sort(key=lambda item: str(item.get("tipoff_utc_iso") or item.get("tipoff_tsi") or ""))
+        if upcoming:
+            errors = []
         return upcoming, errors
 
     async def fetch_recent_scores(self, hours_back: int = 48) -> tuple[list[dict[str, Any]], list[str]]:
         """Son 48 saat içinde FINAL olmuş veya halen IN_PROGRESS durumundaki gerçek NBA maçlarını döndürür."""
-        all_games, errors = await self.fetch_scoreboard_window(days_back=2, days_forward=1)
+        all_games, espn_errors = await self.fetch_scoreboard_window(days_back=2, days_forward=1)
         now_ist = datetime.now(IST_TZ)
         cutoff = now_ist - timedelta(hours=hours_back)
 
         recent: list[dict[str, Any]] = []
+        seen_keys: set[tuple[str, str, str]] = set()
+
+        def _append_recent(g: dict[str, Any]) -> None:
+            key = (str(g.get("away_abbr") or ""), str(g.get("home_abbr") or ""), str(g.get("match_date") or ""))
+            if key in seen_keys:
+                return
+            seen_keys.add(key)
+            recent.append(g)
+
         for g in all_games:
             state = g.get("state")
             if state == "IN_PROGRESS":
-                recent.append(g)
+                _append_recent(g)
                 continue
             if state == "FINAL":
                 utc_raw = str(g.get("tipoff_utc_iso") or "")
@@ -507,11 +668,47 @@ class NBADataCollector:
                     try:
                         dt_ist = datetime.fromisoformat(utc_raw.replace("Z", "+00:00")).astimezone(IST_TZ)
                         if dt_ist >= cutoff:
-                            recent.append(g)
+                            _append_recent(g)
                         continue
                     except ValueError:
                         pass
-                recent.append(g)
+                _append_recent(g)
+
+        errors = list(espn_errors)
+        if espn_errors or not recent:
+            fallback_ok = False
+            odds_scores, odds_err = await self.odds_provider.get_scores(days_from=3)
+            if odds_err is None:
+                fallback_ok = True
+            else:
+                errors.append(odds_err)
+
+            for sg in odds_scores:
+                if sg.get("state") not in {"FINAL", "IN_PROGRESS"}:
+                    continue
+                utc_raw = str(sg.get("tipoff_utc_iso") or "")
+                if sg.get("state") == "FINAL" and utc_raw:
+                    try:
+                        dt_ist = datetime.fromisoformat(utc_raw.replace("Z", "+00:00")).astimezone(IST_TZ)
+                        if dt_ist < cutoff:
+                            continue
+                    except ValueError:
+                        pass
+                _append_recent(sg)
+
+            cdn_games, cdn_err = await self._fetch_nba_cdn_games()
+            if cdn_err is None:
+                fallback_ok = True
+            elif not fallback_ok:
+                errors.append(cdn_err)
+
+            for cg in cdn_games:
+                if cg.get("state") in {"FINAL", "IN_PROGRESS"}:
+                    _append_recent(cg)
+
+            if fallback_ok or recent:
+                errors = []
+
         return recent, errors
 
     async def fetch_completed_scores(self, date_str: str) -> list[dict[str, Any]]:
@@ -606,13 +803,18 @@ class NBADataCollector:
         matched_event: dict[str, Any] | None = None
         available_labels: list[str] = []
 
-        async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+        async with self._espn_client() as client:
             for d_obj in candidate_dates:
                 espn_d = d_obj.strftime("%Y%m%d")
                 try:
                     sb_resp = await client.get(ESPN_SCOREBOARD_URL, params={"dates": espn_d})
                     sb_resp.raise_for_status()
                     events = sb_resp.json().get("events") or []
+                except httpx.HTTPStatusError as exc:
+                    warnings.append(f"ESPN Scoreboard ({d_obj.isoformat()}) alınamadı: {exc}")
+                    if exc.response.status_code in (403, 429):
+                        break
+                    continue
                 except Exception as exc:  # noqa: BLE001
                     warnings.append(f"ESPN Scoreboard ({d_obj.isoformat()}) alınamadı: {exc}")
                     continue

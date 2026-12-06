@@ -98,10 +98,6 @@ async function initApp() {
 
   try {
     const settings = await apiFetch("/api/settings");
-    state.hasOpenRouterKey = settings.has_openrouter_key;
-    if (!state.hasOpenRouterKey && localStorage.getItem("nba_mock_llm") === null) {
-      state.mockLlm = true;
-    }
     applySettingsToDom(settings);
   } catch (err) {
     showToast(`Sunucu bağlantı hatası: ${err.message}`, "error");
@@ -650,9 +646,30 @@ function renderBankrollChart(b) {
 
 function applySettingsToDom(s) {
   if (!s) return;
+  state.hasOpenRouterKey = Boolean(s.has_openrouter_key);
+  if (s.auto_coupon) {
+    state.profile = s.auto_coupon.profile || "budget";
+    state.mockLlm = Boolean(s.auto_coupon.mock_llm);
+    localStorage.setItem("nba_profile", state.profile);
+    localStorage.setItem("nba_mock_llm", String(state.mockLlm));
+  }
+  updateHeaderBadge();
+
   document.getElementById("set-openrouter-masked").textContent = s.masked_openrouter_key || "Tanımlı değil";
   document.getElementById("set-profile").value = state.profile;
   document.getElementById("set-mock-llm").checked = state.mockLlm;
+
+  const authEl = document.getElementById("set-panel-auth-status");
+  if (authEl) {
+    if (s.panel_auth_enabled) {
+      authEl.textContent = "🔒 Aktif (Şifre Korumalı)";
+      authEl.className = "rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-bold text-emerald-300";
+    } else {
+      authEl.textContent = "🔓 Pasif (Açık)";
+      authEl.className = "rounded-md border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[11px] font-bold text-amber-300";
+    }
+  }
+
   if (s.starting_bankroll_tl) {
     document.getElementById("set-starting-tl").value = String(Number(s.starting_bankroll_tl));
   }

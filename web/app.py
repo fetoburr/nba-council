@@ -76,6 +76,14 @@ def _has_openrouter_key() -> bool:
     return bool(key) and "BURAYA_API_ANAHTARINIZI_YAZIN" not in key
 
 
+def _resolve_default_mock_llm() -> bool:
+    """OPENROUTER_API_KEY tanımlıysa ve kullanıcı manuel açmadıysa gerçek AI modunda (False) başlar."""
+    if not _has_openrouter_key():
+        return True
+    explicit = tracker.get_setting("auto_coupon_mock_llm", "").strip().lower()
+    return explicit == "true"
+
+
 def _mask_secret(value: str) -> str:
     val = value.strip()
     if not val or "BURAYA_API_ANAHTARINIZI_YAZIN" in val:
@@ -453,11 +461,9 @@ async def ensure_today_coupons(
         if not force and tracker.has_today_pair(today_str):
             return None
 
-        resolved_profile = (profile or tracker.get_setting("auto_coupon_profile", "budget")).strip().lower()
+        resolved_profile = (profile or tracker.get_setting("auto_coupon_profile", "budget") or "budget").strip().lower()
         if mock_llm is None:
-            has_key = _has_openrouter_key()
-            pref_mock = tracker.get_setting("auto_coupon_mock_llm", "false").lower() == "true"
-            resolved_mock = (not has_key) or pref_mock
+            resolved_mock = _resolve_default_mock_llm()
         else:
             resolved_mock = bool(mock_llm)
 
@@ -769,9 +775,11 @@ async def api_get_settings() -> dict[str, Any]:
     load_dotenv(BASE_DIR / ".env", override=False)
     or_key = os.getenv("OPENROUTER_API_KEY", "").strip()
     has_or = bool(or_key) and "BURAYA_API_ANAHTARINIZI_YAZIN" not in or_key
+    resolved_profile = (tracker.get_setting("auto_coupon_profile", "budget") or "budget").strip().lower()
     return {
         "has_openrouter_key": has_or,
         "masked_openrouter_key": _mask_secret(or_key),
+        "panel_auth_enabled": is_auth_enabled(),
         "starting_bankroll_tl": float(tracker.get_setting("starting_bankroll_tl", "150.0") or "150.0"),
         "odds_status": odds_provider.get_status(),
         "scheduler": scheduler.get_status(),
@@ -779,8 +787,8 @@ async def api_get_settings() -> dict[str, Any]:
             "enabled": tracker.get_setting("auto_coupon_enabled", "true").lower() == "true",
             "time_tsi": tracker.get_setting("auto_coupon_time", "19:00"),
             "risk_mode": tracker.get_setting("auto_coupon_risk_mode", "safe"),
-            "profile": tracker.get_setting("auto_coupon_profile", "budget"),
-            "mock_llm": tracker.get_setting("auto_coupon_mock_llm", "false").lower() == "true",
+            "profile": resolved_profile,
+            "mock_llm": _resolve_default_mock_llm(),
             "last_date": tracker.get_setting("auto_coupon_last_date", ""),
         },
     }
@@ -793,6 +801,8 @@ async def api_update_settings(req: SettingsUpdateRequest) -> dict[str, Any]:
         if cleaned:
             _upsert_env_var(BASE_DIR / ".env", "OPENROUTER_API_KEY", cleaned)
             os.environ["OPENROUTER_API_KEY"] = cleaned
+            if req.auto_coupon_mock_llm is None:
+                tracker.set_setting("auto_coupon_mock_llm", "false")
 
     if req.odds_cache_ttl_minutes is not None:
         odds_provider.set_cache_ttl(req.odds_cache_ttl_minutes)
