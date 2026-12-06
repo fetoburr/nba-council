@@ -265,8 +265,9 @@ async def _execute_analysis_job(job_id: str, req: AnalyzeRequest) -> None:
     llm_client: OpenRouterClient | None = None
     try:
         config = load_council_config(CONFIG_PATH).for_profile(req.profile)
+        resolved_timeout = 25 if req.profile.strip().lower() == "budget" else config.defaults.timeout_seconds
         llm_client = OpenRouterClient(
-            timeout_seconds=config.defaults.timeout_seconds,
+            timeout_seconds=resolved_timeout,
             max_retries=config.defaults.max_retries,
             max_tokens=config.defaults.max_tokens,
             max_concurrency=config.defaults.max_concurrency,
@@ -328,11 +329,13 @@ async def _execute_daily_pair_job(
     llm_client: OpenRouterClient | None = None
     try:
         config = load_council_config(CONFIG_PATH).for_profile(profile)
+        resolved_timeout = 25 if profile.strip().lower() == "budget" else config.defaults.timeout_seconds
+        resolved_concurrency = max(int(config.defaults.max_concurrency), 24)
         llm_client = OpenRouterClient(
-            timeout_seconds=config.defaults.timeout_seconds,
+            timeout_seconds=resolved_timeout,
             max_retries=config.defaults.max_retries,
             max_tokens=config.defaults.max_tokens,
-            max_concurrency=config.defaults.max_concurrency,
+            max_concurrency=resolved_concurrency,
             mock_mode=mock_llm,
         )
 
@@ -345,29 +348,46 @@ async def _execute_daily_pair_job(
         total_games = len(upcoming)
         job["total_matches"] = total_games
         orchestrator = CouncilOrchestrator(config=config, llm_client=llm_client, prompts_dir=PROMPTS_DIR)
-        analyzed_results = []
 
-        for idx, g in enumerate(upcoming, start=1):
-            label = f"{g['away_abbr']} @ {g['home_abbr']}"
-            pct = 10 + int(((idx - 1) / total_games) * 72)
-            _set_stage(
-                f"8 model günün maçlarını tartışıp Güvenli ve Standart kuponları hazırlıyor ({idx}/{total_games}: {label})...",
-                pct,
-            )
-            match_context = await collector.fetch_match_context(
+        _set_stage(
+            f"8 model en fazla 4 maçı paralel analiz ediyor (0/{total_games} tamamlandı)...",
+            12,
+        )
+
+        async def _fetch_ctx(g: dict[str, Any]):
+            return await collector.fetch_match_context(
                 team1=g["away_abbr"],
                 team2=g["home_abbr"],
                 date_str=g.get("espn_date") or g.get("match_date"),
             )
-            res = await orchestrator.run(
-                match_context=match_context,
-                on_progress=None,
-                is_mock=mock_llm,
-            )
+
+        def _on_match_complete(completed: int, total: int, mc, res) -> None:
             rep_path, _ = reporter.save_report(res)
             tracker.save_run(res, str(rep_path))
-            analyzed_results.append(res)
-            job["completed_matches"] = idx
+            job["completed_matches"] = completed
+            pct = 12 + int((completed / max(1, total)) * 74)
+            _set_stage(
+                f"8 model günün maçlarını paralel analiz ediyor ({completed}/{total} tamamlandı • Son: {mc.matchup_label})...",
+                pct,
+            )
+
+        def _on_match_error(completed: int, total: int, g: dict[str, Any], exc: Exception) -> None:
+            job["completed_matches"] = completed
+            pct = 12 + int((completed / max(1, total)) * 74)
+            label = f"{g.get('away_abbr', '?')} @ {g.get('home_abbr', '?')}"
+            _set_stage(
+                f"Paralel analiz sürüyor ({completed}/{total} • {label} atlandı: {exc})...",
+                pct,
+            )
+
+        analyzed_results = await orchestrator.run_batch(
+            match_items=upcoming,
+            context_fetcher=_fetch_ctx,
+            max_parallel_matches=4,
+            is_mock=mock_llm,
+            on_match_complete=_on_match_complete,
+            on_match_error=_on_match_error,
+        )
 
         _set_stage("Başantrenör Güvenli (100 TL) ve Standart (50 TL) kuponları kesinleştiriyor...", 88)
         safe_decision, std_decision = await orchestrator.synthesize_daily_pair(analyzed_results)

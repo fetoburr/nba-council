@@ -6,7 +6,7 @@ defaults:
   timeout_seconds: 90
   max_retries: 3
   max_tokens: 2048
-  max_concurrency: 8
+  max_concurrency: 24
 
 default_profile: production
 
@@ -88,65 +88,65 @@ profiles:
 
   budget:
     injury_scout:
-      model: google/gemini-3.1-flash-lite
-      fallback_model: google/gemini-2.5-flash-lite
-      fallback_models:
-        - google/gemini-2.5-flash-lite
-        - openai/gpt-5-mini
-        - openrouter/auto
-      input_cost_per_1m: 0.25
-      output_cost_per_1m: 1.5
-    stats_analyst:
-      model: deepseek/deepseek-v4.1-flash
-      fallback_model: deepseek/deepseek-v3.2
-      fallback_models:
-        - deepseek/deepseek-v3.2
-        - google/gemini-3.1-flash-lite
-        - openrouter/auto
-      input_cost_per_1m: 0.05
-      output_cost_per_1m: 0.48
-    tactics_expert:
-      model: openai/gpt-5-mini
-      fallback_model: openai/gpt-4.1-mini
-      fallback_models:
-        - openai/gpt-4.1-mini
-        - google/gemini-3.1-flash-lite
-        - openrouter/auto
-      input_cost_per_1m: 0.25
-      output_cost_per_1m: 2.0
-    schedule_fatigue:
-      model: qwen/qwen4-35b-a3b
-      fallback_model: qwen/qwen3.7-flash
-      fallback_models:
-        - qwen/qwen3.7-flash
-        - google/gemini-3.1-flash-lite
-        - openrouter/auto
-      input_cost_per_1m: 0.06
-      output_cost_per_1m: 0.36
-    market_reader:
-      model: mistralai/mistral-small-2603
-      fallback_model: mistralai/mistral-small-3.2-24b-instruct
-      fallback_models:
-        - mistralai/mistral-small-3.2-24b-instruct
-        - openai/gpt-5-mini
-        - openrouter/auto
-      input_cost_per_1m: 0.15
-      output_cost_per_1m: 0.6
-    momentum_news:
-      model: x-ai/grok-4.20
+      model: google/gemini-2.5-flash-lite
       fallback_model: google/gemini-3.1-flash-lite
       fallback_models:
         - google/gemini-3.1-flash-lite
-        - openai/gpt-5-mini
+        - openai/gpt-4o-mini
         - openrouter/auto
-      input_cost_per_1m: 1.25
-      output_cost_per_1m: 2.5
+      input_cost_per_1m: 0.1
+      output_cost_per_1m: 0.4
+    stats_analyst:
+      model: deepseek/deepseek-chat-v3-0324
+      fallback_model: deepseek/deepseek-chat
+      fallback_models:
+        - deepseek/deepseek-chat
+        - openai/gpt-4o-mini
+        - openrouter/auto
+      input_cost_per_1m: 0.25
+      output_cost_per_1m: 1.0
+    tactics_expert:
+      model: openai/gpt-4.1-mini
+      fallback_model: openai/gpt-4o-mini
+      fallback_models:
+        - openai/gpt-4o-mini
+        - google/gemini-2.5-flash-lite
+        - openrouter/auto
+      input_cost_per_1m: 0.4
+      output_cost_per_1m: 1.6
+    schedule_fatigue:
+      model: qwen/qwen3-30b-a3b-instruct-2507
+      fallback_model: qwen/qwen-2.5-72b-instruct
+      fallback_models:
+        - qwen/qwen-2.5-72b-instruct
+        - google/gemini-2.5-flash-lite
+        - openrouter/auto
+      input_cost_per_1m: 0.1
+      output_cost_per_1m: 0.3
+    market_reader:
+      model: mistralai/mistral-small-3.2-24b-instruct
+      fallback_model: mistralai/mistral-nemo
+      fallback_models:
+        - mistralai/mistral-nemo
+        - openai/gpt-4o-mini
+        - openrouter/auto
+      input_cost_per_1m: 0.075
+      output_cost_per_1m: 0.2
+    momentum_news:
+      model: openai/gpt-4o-mini
+      fallback_model: google/gemini-2.5-flash-lite
+      fallback_models:
+        - google/gemini-2.5-flash-lite
+        - meta-llama/llama-4-scout
+        - openrouter/auto
+      input_cost_per_1m: 0.15
+      output_cost_per_1m: 0.6
     devils_advocate:
       model: meta-llama/llama-4-scout
       fallback_model: meta-llama/llama-4-maverick
       fallback_models:
         - meta-llama/llama-4-maverick
-        - openai/gpt-5-mini
+        - openai/gpt-4o-mini
         - openrouter/auto
       input_cost_per_1m: 0.1
       output_cost_per_1m: 0.3
@@ -155,8 +155,8 @@ profiles:
       fallback_model: anthropic/claude-haiku-4.5
       fallback_models:
         - anthropic/claude-haiku-4.5
-        - google/gemini-3.1-flash-lite
-        - openai/gpt-5-mini
+        - openai/gpt-4.1-mini
+        - google/gemini-2.5-flash-lite
         - openrouter/auto
       input_cost_per_1m: 0.1
       output_cost_per_1m: 0.5

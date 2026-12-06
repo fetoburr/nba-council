@@ -33,8 +33,8 @@ T = TypeVar("T", bound=BaseModel)
 logger = logging.getLogger(__name__)
 
 DEFAULT_SAFETY_FALLBACKS: tuple[str, ...] = (
-    "google/gemini-3.1-flash-lite",
-    "openai/gpt-5-mini",
+    "google/gemini-2.5-flash-lite",
+    "openai/gpt-4.1-mini",
     "openrouter/auto",
 )
 
@@ -105,17 +105,26 @@ class OpenRouterClient:
         self,
         api_key: str | None = None,
         base_url: str | None = None,
-        timeout_seconds: int = 90,
+        timeout_seconds: int | None = None,
         max_retries: int = 3,
         max_tokens: int = 2048,
-        max_concurrency: int = 8,
+        max_concurrency: int | None = None,
         mock_mode: bool = False,
     ) -> None:
         self.mock_mode = mock_mode
-        self.timeout_seconds = int(os.getenv("DEFAULT_TIMEOUT_SECONDS", str(timeout_seconds)))
+        self.timeout_seconds = (
+            int(timeout_seconds)
+            if timeout_seconds is not None
+            else int(os.getenv("DEFAULT_TIMEOUT_SECONDS", "60"))
+        )
         self.max_retries = int(os.getenv("MAX_RETRIES", str(max_retries)))
         self.max_tokens = max_tokens
-        self.semaphore = asyncio.Semaphore(int(os.getenv("MAX_CONCURRENCY", str(max_concurrency))))
+        resolved_conc = (
+            int(max_concurrency)
+            if max_concurrency is not None
+            else int(os.getenv("MAX_CONCURRENCY", "24"))
+        )
+        self.semaphore = asyncio.Semaphore(max(1, resolved_conc))
 
         resolved_key = api_key or os.getenv("OPENROUTER_API_KEY", "").strip()
         resolved_base = base_url or os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").strip()
@@ -227,7 +236,10 @@ class OpenRouterClient:
 
             try:
                 async with self.semaphore:
-                    completion = await self._client.chat.completions.create(**kwargs)
+                    completion = await asyncio.wait_for(
+                        self._client.chat.completions.create(**kwargs),
+                        timeout=float(self.timeout_seconds),
+                    )
 
                 latency_ms = int((time.perf_counter() - start_ts) * 1000)
                 content = completion.choices[0].message.content or ""
@@ -242,21 +254,18 @@ class OpenRouterClient:
                 if exc.status_code == 400 and use_json_mode:
                     use_json_mode = False
                     continue
-                # 404 (kaldırılmış/bulunamayan model) için beklemeden sıradaki yedek modele geç
-                if exc.status_code == 404:
+                # 404 veya yedek model varken 429/500/502/503/504 için beklemeden anında yedek modele geç
+                if exc.status_code == 404 or (has_fallback and exc.status_code in (429, 500, 502, 503, 504)):
                     raise
-                if exc.status_code in (429, 500, 502, 503, 504):
-                    if has_fallback and attempt >= 2:
-                        raise
-                    if attempt < self.max_retries:
-                        await asyncio.sleep(1.5 if has_fallback else min(2**attempt, 8))
-                        continue
+                if exc.status_code in (429, 500, 502, 503, 504) and attempt < self.max_retries:
+                    await asyncio.sleep(min(2**attempt, 8))
+                    continue
                 raise
-            except (APITimeoutError, APIConnectionError, RateLimitError):
-                if has_fallback and attempt >= 2:
+            except (APITimeoutError, asyncio.TimeoutError, TimeoutError, APIConnectionError, RateLimitError):
+                if has_fallback:
                     raise
                 if attempt < self.max_retries:
-                    await asyncio.sleep(1.5 if has_fallback else min(2**attempt, 8))
+                    await asyncio.sleep(min(2**attempt, 8))
                     continue
                 raise
             except (ValueError, ValidationError) as exc:

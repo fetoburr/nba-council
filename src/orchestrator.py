@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Any, Awaitable, Callable
 
 from src.llm_client import OpenRouterClient
 from src.schemas import (
@@ -421,3 +422,55 @@ class CouncilOrchestrator:
         if not std_decision.title or "Standart" not in std_decision.title:
             std_decision.title = "Standart Kupon (50 TL)"
         return safe_decision, std_decision
+
+    async def run_batch(
+        self,
+        match_items: list[Any],
+        context_fetcher: Callable[[Any], Awaitable[MatchContext]],
+        max_parallel_matches: int = 4,
+        is_mock: bool = False,
+        on_match_complete: Callable[[int, int, MatchContext, CouncilResult], Awaitable[None] | None] | None = None,
+        on_match_error: Callable[[int, int, Any, Exception], Awaitable[None] | None] | None = None,
+    ) -> list[CouncilResult]:
+        """Maç listesini asyncio.Semaphore(max_parallel_matches) ile paralel analiz eder."""
+        total = len(match_items)
+        if total == 0:
+            return []
+
+        sem = asyncio.Semaphore(max(1, int(max_parallel_matches)))
+        progress_lock = asyncio.Lock()
+        completed_count = 0
+        ordered_results: list[CouncilResult | None] = [None] * total
+        errors: list[Exception] = []
+
+        async def _process_one(idx: int, item: Any) -> None:
+            nonlocal completed_count
+            async with sem:
+                try:
+                    mc = await context_fetcher(item)
+                    res = await self.run(
+                        match_context=mc,
+                        on_progress=None,
+                        is_mock=is_mock,
+                    )
+                    ordered_results[idx] = res
+                    async with progress_lock:
+                        completed_count += 1
+                        if on_match_complete is not None:
+                            maybe_coro = on_match_complete(completed_count, total, mc, res)
+                            if inspect.isawaitable(maybe_coro):
+                                await maybe_coro
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(exc)
+                    async with progress_lock:
+                        completed_count += 1
+                        if on_match_error is not None:
+                            maybe_coro = on_match_error(completed_count, total, item, exc)
+                            if inspect.isawaitable(maybe_coro):
+                                await maybe_coro
+
+        await asyncio.gather(*[_process_one(i, item) for i, item in enumerate(match_items)])
+        final_results = [r for r in ordered_results if r is not None]
+        if not final_results and errors:
+            raise errors[0]
+        return final_results
