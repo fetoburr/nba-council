@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="tr" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="NBA Konsey" />
+  <meta name="theme-color" content="#090d16" />
+  <link rel="manifest" href="/static/manifest.json" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png" />
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
+  <title>NBA Multi-Agent Council — Günün Kuponları</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body class="antialiased selection:bg-orange-500/30 selection:text-orange-100">
+
+  <!-- Sade Üst Bar -->
+  <header class="sticky top-0 z-40 border-b border-slate-800/80 bg-[#090d16]/95 backdrop-blur-md">
+    <div class="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 py-2.5 sm:gap-3 sm:px-6 sm:py-3">
+      <div class="flex min-w-0 items-center gap-2.5 sm:gap-3">
+        <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-orange-500 to-amber-600 text-base font-extrabold text-white shadow-lg shadow-orange-500/20 sm:h-10 sm:w-10 sm:text-lg">
+          🏀
+        </div>
+        <div class="min-w-0">
+          <h1 class="truncate text-sm font-bold tracking-tight text-white sm:text-lg">NBA Multi-Agent Council</h1>
+          <p class="hidden text-xs text-slate-400 sm:block">Otomatik Güvenli (100 TL) &amp; Standart (50 TL) Kupon Takip</p>
+        </div>
+      </div>
+
+      <div class="flex shrink-0 items-center gap-1.5 text-[11px] sm:gap-2 sm:text-xs">
+        <span id="header-mode-badge" class="hidden rounded-lg border border-slate-700/80 bg-slate-900 px-2.5 py-1.5 text-slate-300 sm:inline-block">
+          Hazırlanıyor...
+        </span>
+        <button onclick="triggerSettlementNow()" title="Biten veya canlı NBA maç skorlarını şimdi güncelle"
+          class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-700/80 bg-slate-900 px-2.5 py-1.5 font-medium text-slate-200 transition hover:border-emerald-500/50 hover:bg-slate-800 sm:px-3">
+          <span id="header-sched-dot" class="pulse-dot active"></span>
+          <span>Skorları Güncelle</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- 3 Sekme (Mobilde Tek Satır) -->
+    <nav class="no-scrollbar mx-auto flex max-w-6xl flex-nowrap items-center gap-1.5 overflow-x-auto px-3 pb-2.5 sm:gap-2 sm:px-6">
+      <button data-tab="tab-today" class="nav-tab active shrink-0 whitespace-nowrap rounded-lg border border-transparent px-3 py-1.5 text-xs font-semibold sm:px-4 sm:text-sm">
+        <span class="sm:hidden">Kuponlar</span>
+        <span class="hidden sm:inline">Günün Kuponları</span>
+      </button>
+      <button data-tab="tab-history" class="nav-tab shrink-0 whitespace-nowrap rounded-lg border border-transparent px-3 py-1.5 text-xs font-semibold sm:px-4 sm:text-sm">
+        <span class="sm:hidden">Geçmiş &amp; Kasa</span>
+        <span class="hidden sm:inline">Geçmiş Kuponlar &amp; Kasa Grafiği</span>
+      </button>
+      <button data-tab="tab-settings" class="nav-tab shrink-0 whitespace-nowrap rounded-lg border border-transparent px-3 py-1.5 text-xs font-semibold sm:px-4 sm:text-sm">
+        <span class="sm:hidden">Ayarlar</span>
+        <span class="hidden sm:inline">Ayarlar &amp; Modeller</span>
+      </button>
+    </nav>
+  </header>
+
+  <main class="mx-auto max-w-6xl px-4 py-5 sm:px-6">
+
+    <!-- SEKME 1: GÜNÜN KUPONLARI (SIFIR TIKLAMA OTOMASYONU) -->
+    <section id="tab-today" class="tab-panel active space-y-5">
+
+      <!-- İnce Kasa Özeti Şeridi -->
+      <div class="glass-card grid grid-cols-2 gap-3 rounded-2xl px-5 py-3.5 text-xs sm:grid-cols-4">
+        <div>
+          <span class="text-slate-400">Başlangıç Kasası</span>
+          <div id="strip-starting-tl" class="font-mono-num mt-0.5 text-sm font-bold text-white">150.00 TL</div>
+        </div>
+        <div>
+          <span class="text-slate-400">Güncel Kasa</span>
+          <div id="strip-current-tl" class="font-mono-num mt-0.5 text-sm font-bold text-emerald-400">150.00 TL</div>
+        </div>
+        <div>
+          <span class="text-slate-400">Net Kâr / Zarar</span>
+          <div id="strip-net-tl" class="font-mono-num mt-0.5 text-sm font-bold text-white">0.00 TL</div>
+        </div>
+        <div>
+          <span class="text-slate-400">Bugünkü Toplam Bahis</span>
+          <div id="strip-today-stake" class="font-mono-num mt-0.5 text-sm font-bold text-orange-400">150.00 TL</div>
+        </div>
+      </div>
+
+      <!-- Gerçek Bülten Hata Uyarı Kutusu (Kırmızı - yalnızca gerçek hata olursa) -->
+      <div id="slate-error-alert" class="hidden rounded-2xl border border-red-500/50 bg-red-950/60 px-5 py-3.5 text-xs text-red-200 shadow-lg"></div>
+
+      <!-- Sade Durum Şeridi (yalnızca arka planda otomatik üretim sürerken görünür) -->
+      <div id="daily-progress-box" class="glass-card hidden rounded-2xl px-5 py-4 space-y-2">
+        <div class="flex items-center justify-between text-xs">
+          <span id="daily-progress-text" class="font-medium text-orange-200">8 model günün maçlarını tartışıp Güvenli ve Standart kuponları hazırlıyor...</span>
+          <span id="daily-progress-pct" class="font-mono-num text-slate-400">%0</span>
+        </div>
+        <div class="h-2 w-full overflow-hidden rounded-full bg-slate-900">
+          <div id="daily-progress-bar" class="h-full rounded-full bg-gradient-to-r from-orange-500 to-amber-400 transition-all duration-300" style="width: 5%"></div>
+        </div>
+      </div>
+
+      <!-- Yan Yana 2 Hazır Kupon Kartı -->
+      <div id="today-coupons-grid" class="grid grid-cols-1 gap-5 lg:grid-cols-2"></div>
+
+      <!-- Yaklaşan Gerçek NBA Bülteni (Kapalı Özet) -->
+      <details id="upcoming-slate-box" class="glass-card rounded-2xl px-5 py-3.5 text-xs">
+        <summary class="cursor-pointer select-none font-semibold text-slate-300 hover:text-white">
+          <span id="upcoming-slate-title">Yaklaşan Gerçek NBA Bülteni yükleniyor...</span>
+        </summary>
+        <div id="upcoming-slate-list" class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2"></div>
+      </details>
+
+    </section>
+
+    <!-- SEKME 2: GEÇMİŞ KUPONLAR & KASA GRAFİĞİ -->
+    <section id="tab-history" class="tab-panel space-y-6">
+
+      <!-- Büyük TL Kasa Grafiği -->
+      <div class="glass-card rounded-2xl p-5">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="text-base font-bold text-white">150 TL Başlangıçlı Kasa Grafiği</h2>
+            <p class="text-xs text-slate-400">Otomatik oynanan tüm sanal kuponların kronolojik TL bakiye seyri</p>
+          </div>
+          <div class="flex flex-wrap gap-1.5 text-xs">
+            <button onclick="setChartFilter('all')" id="chart-btn-all" class="rounded-lg bg-orange-500 px-3 py-1.5 font-semibold text-white">Tümü (Toplam Kasa)</button>
+            <button onclick="setChartFilter('safe')" id="chart-btn-safe" class="rounded-lg bg-slate-900 px-3 py-1.5 text-slate-300 hover:text-white">Sadece Güvenli (100 TL)</button>
+            <button onclick="setChartFilter('standard')" id="chart-btn-standard" class="rounded-lg bg-slate-900 px-3 py-1.5 text-slate-300 hover:text-white">Sadece Standart (50 TL)</button>
+          </div>
+        </div>
+        <div class="mt-4 h-72">
+          <canvas id="bankroll-chart"></canvas>
+        </div>
+      </div>
+
+      <!-- 5 Özet Kutusu -->
+      <div class="grid grid-cols-2 gap-3 sm:grid-cols-5">
+        <div class="glass-card rounded-2xl p-4">
+          <div class="text-[11px] text-slate-400">Güncel Kasa</div>
+          <div id="kpi-current-tl" class="font-mono-num mt-1 text-xl font-extrabold text-white">150.00 TL</div>
+        </div>
+        <div class="glass-card rounded-2xl p-4">
+          <div class="text-[11px] text-slate-400">Toplam Yatırılan</div>
+          <div id="kpi-staked-tl" class="font-mono-num mt-1 text-xl font-extrabold text-slate-200">0.00 TL</div>
+          <div id="kpi-pending-tl" class="mt-0.5 text-[11px] text-amber-300">Bekleyen: 0.00 TL</div>
+        </div>
+        <div class="glass-card rounded-2xl p-4">
+          <div class="text-[11px] text-slate-400">Toplam Kazanç</div>
+          <div id="kpi-returned-tl" class="font-mono-num mt-1 text-xl font-extrabold text-emerald-400">0.00 TL</div>
+        </div>
+        <div class="glass-card rounded-2xl p-4">
+          <div class="text-[11px] text-slate-400">Net Kâr / Zarar</div>
+          <div id="kpi-net-tl" class="font-mono-num mt-1 text-xl font-extrabold text-white">0.00 TL</div>
+          <div id="kpi-roi-pct" class="mt-0.5 text-[11px] text-slate-400">ROI: %0.0</div>
+        </div>
+        <div class="glass-card col-span-2 rounded-2xl p-4 sm:col-span-1">
+          <div class="text-[11px] text-slate-400">Tutan / Yatan Kupon</div>
+          <div id="kpi-win-loss" class="font-mono-num mt-1 text-xl font-extrabold text-orange-400">0 / 0</div>
+          <div id="kpi-leg-hit" class="mt-0.5 text-[11px] text-slate-400">Maç İsabet: %0.0</div>
+        </div>
+      </div>
+
+      <!-- Geçmiş Kuponlar Listesi -->
+      <div id="past-coupons-list" class="space-y-4"></div>
+    </section>
+
+    <!-- SEKME 3: AYARLAR & MODELLER -->
+    <section id="tab-settings" class="tab-panel space-y-6">
+
+      <div class="grid grid-cols-1 gap-5 md:grid-cols-2">
+        <!-- OpenRouter & Profil -->
+        <div class="glass-card rounded-2xl p-5 space-y-4">
+          <div>
+            <h2 class="text-base font-bold text-white">Yapay Zeka &amp; Profil Ayarları</h2>
+            <p class="mt-0.5 text-xs text-slate-400">Bülten ve oranlar daima gerçektir; Mock Mod yalnızca AI tartışmasını simüle eder.</p>
+          </div>
+
+          <div class="rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs">
+            <div class="flex items-center justify-between">
+              <span class="text-slate-400">OpenRouter Anahtarı:</span>
+              <span id="set-openrouter-masked" class="font-mono-num font-semibold text-white">-</span>
+            </div>
+            <div class="mt-2.5 flex gap-2">
+              <input id="set-openrouter-input" type="password" placeholder="Yeni sk-or-v1-... anahtarı girin"
+                class="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:border-orange-500 focus:outline-none" />
+              <button onclick="saveOpenRouterKey()" class="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-700">
+                Kaydet
+              </button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 gap-3 text-xs">
+            <div>
+              <label class="mb-1 block text-slate-400">Model Profili</label>
+              <select id="set-profile" onchange="onSettingsControlChange()"
+                class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-semibold text-orange-300">
+                <option value="budget">Budget (Ekonomik)</option>
+                <option value="production">Production (Tam Güç)</option>
+              </select>
+            </div>
+            <div class="flex items-end">
+              <label class="flex w-full cursor-pointer items-center justify-between rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-medium text-slate-200">
+                <span>Mock Mod (AI Sim.)</span>
+                <input id="set-mock-llm" type="checkbox" onchange="onSettingsControlChange()" class="h-4 w-4 accent-orange-500" />
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <!-- The Odds API & Kota -->
+        <div class="glass-card rounded-2xl p-5 space-y-4">
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <h2 class="text-base font-bold text-white">The Odds API &amp; Oran Önbelleği</h2>
+              <p class="mt-0.5 text-xs text-slate-400">Avrupa ondalık oranları ve çizgi hareketi verisi.</p>
+            </div>
+            <button onclick="refreshOddsNow()" class="rounded-lg border border-orange-500/40 bg-orange-500/15 px-3 py-1.5 text-xs font-semibold text-orange-300 hover:bg-orange-500/25">
+              Oranları Güncelle
+            </button>
+          </div>
+
+          <div class="grid grid-cols-2 gap-3 text-xs">
+            <div class="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+              <div class="text-slate-400">API Anahtarı</div>
+              <div id="set-odds-masked" class="font-mono-num mt-1 font-semibold text-white">-</div>
+            </div>
+            <div class="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+              <div class="text-slate-400">Kalan Aylık Kota</div>
+              <div id="set-odds-quota" class="font-mono-num mt-1 font-bold text-emerald-400">- / 500</div>
+            </div>
+          </div>
+
+          <div class="flex items-center justify-between gap-3 text-xs">
+            <span id="set-odds-cache-info" class="text-slate-400">Önbellek: -</span>
+            <select id="set-odds-ttl" onchange="saveOddsTtl()"
+              class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white">
+              <option value="15">15 dk önbellek</option>
+              <option value="30">30 dk önbellek</option>
+              <option value="60">60 dk önbellek</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <!-- Kasa, Otomasyon ve Bakım -->
+      <div class="glass-card rounded-2xl p-5 space-y-4">
+        <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 class="text-base font-bold text-white">Sanal Kasa &amp; Günlük Otomatik Kupon Zamanlayıcı</h2>
+            <p class="mt-0.5 text-xs text-slate-400">
+              Başlangıç kasasını ayarlayabilir, günlük üretim saatini seçebilir veya zorunlu durumlarda bugünün kuponlarını yeniden üretebilirsiniz.
+            </p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2.5 text-xs">
+            <div class="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5">
+              <span class="text-slate-400">Başlangıç TL:</span>
+              <input id="set-starting-tl" type="number" min="10" step="10" value="150" onchange="saveBankrollAndAutoSettings()"
+                class="font-mono-num w-16 bg-transparent text-right font-bold text-white focus:outline-none" />
+            </div>
+            <label class="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-semibold text-white">
+              <input id="set-auto-enabled" type="checkbox" onchange="saveBankrollAndAutoSettings()" class="h-4 w-4 accent-orange-500" />
+              <span>Günlük Oto-Üretim</span>
+            </label>
+            <input id="set-auto-time" type="time" value="19:00" onchange="saveBankrollAndAutoSettings()"
+              class="font-mono-num rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-white" />
+            <button onclick="regenerateTodayCoupons()" class="rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 font-semibold text-slate-200 hover:border-orange-500/50 hover:text-white">
+              Bugünün Kuponlarını Yeniden Üret
+            </button>
+          </div>
+        </div>
+        <div id="set-sched-summary" class="text-xs text-slate-400">Skor takip motoru durumu yükleniyor...</div>
+      </div>
+
+      <!-- 8 Model Başarı Karnesi -->
+      <div class="glass-card overflow-hidden rounded-2xl">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-5 py-3.5">
+          <h2 class="text-sm font-bold text-white">8 Yapay Zeka Modeli — Başarı Karnesi &amp; Kadro</h2>
+          <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-400">
+            <input id="lb-include-mock" type="checkbox" onchange="loadLeaderboard()" class="h-3.5 w-3.5 accent-orange-500" />
+            <span>Mock simülasyonları dahil et</span>
+          </label>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs sm:text-sm">
+            <thead class="border-b border-slate-800 bg-slate-900/70 text-[11px] uppercase text-slate-400">
+              <tr>
+                <th class="px-4 py-3">Ajan Rolü</th>
+                <th class="px-4 py-3">Aktif Model</th>
+                <th class="px-4 py-3 text-center">Sonuçlanan</th>
+                <th class="px-4 py-3 text-center">Tur 1 İsabet</th>
+                <th class="px-4 py-3 text-center">Tur 2 İsabet</th>
+                <th class="px-4 py-3 text-center">Ağırlık</th>
+              </tr>
+            </thead>
+            <tbody id="models-table-body" class="divide-y divide-slate-800/70"></tbody>
+          </table>
+        </div>
+      </div>
+
+    </section>
+
+  </main>
+
+  <!-- MODAL: Tartışma Detayları -->
+  <div id="modal-details" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+    <div class="glass-card flex max-h-[88vh] w-full max-w-4xl flex-col rounded-2xl shadow-2xl">
+      <div class="flex items-center justify-between border-b border-slate-800 px-5 py-4">
+        <h3 id="modal-details-title" class="text-base font-bold text-white">Konsey Tartışma Detayları</h3>
+        <button onclick="closeModal('modal-details')" class="rounded-lg bg-slate-800 px-3 py-1 text-xs font-semibold text-slate-300 hover:bg-slate-700">Kapat</button>
+      </div>
+      <div id="modal-details-body" class="overflow-y-auto p-5 space-y-4 text-xs sm:text-sm"></div>
+    </div>
+  </div>
+
+  <!-- MODAL: Satır İçi Oran Düzenleme (iddaa.com uyumlu) -->
+  <div id="modal-edit-odds" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+    <div class="glass-card w-full max-w-sm rounded-2xl p-5 shadow-2xl">
+      <h3 class="text-base font-bold text-white">Oran / Barem Düzenle</h3>
+      <p id="edit-odds-matchup" class="mt-1 text-xs text-slate-400"></p>
+      <div class="mt-4 space-y-3 text-xs">
+        <div>
+          <label class="mb-1 block text-slate-400">Avrupa Ondalık Oran</label>
+          <input id="edit-odds-value" type="number" min="1.01" step="0.01"
+            class="font-mono-num w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm font-bold text-orange-300 focus:border-orange-500 focus:outline-none" />
+          <p class="mt-1 text-[11px] text-slate-400">İstersen iddaa.com üzerindeki tam oran ile güncelleyebilirsin.</p>
+        </div>
+        <div>
+          <label class="mb-1 block text-slate-400">Seçim Metni</label>
+          <input id="edit-odds-selection" type="text"
+            class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-orange-500 focus:outline-none" />
+        </div>
+      </div>
+      <div class="mt-5 flex justify-end gap-2">
+        <button onclick="closeModal('modal-edit-odds')" class="rounded-lg bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-300">İptal</button>
+        <button onclick="saveInlineLegOdds()" class="rounded-lg bg-orange-500 px-4 py-2 text-xs font-bold text-white hover:bg-orange-400">Güncelle</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,25 @@
+# Ortam dosyaları ve sanal ortam
+.env
+.env.*
+!.env.example
+.venv/
+venv/
+
+# Python derleme çıktıları
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+
+# Veri tabanı ve rapor çıktıları
+data/*.sqlite
+data/*.sqlite-*
+data/*.db
+outputs/
+outputs/*
+!data/.gitkeep
+!outputs/.gitkeep
+
+# İşletim sistemi dosyaları
+.DS_Store

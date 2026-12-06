@@ -1,0 +1,185 @@
+# NBA Multi-Agent Council - 8 Ajan Konfigürasyonu
+# İstediğiniz ajanın modelini OpenRouter model ID'si ile değiştirebilirsiniz.
+# Güncel model listesi: https://openrouter.ai/models
+
+defaults:
+  timeout_seconds: 90
+  max_retries: 3
+  max_tokens: 2048
+  max_concurrency: 8
+
+default_profile: production
+
+profiles:
+  production:
+    injury_scout:
+      model: google/gemini-2.5-pro
+      fallback_model: google/gemini-2.5-flash
+      input_cost_per_1m: 1.25
+      output_cost_per_1m: 10.0
+    stats_analyst:
+      model: deepseek/deepseek-r1
+      fallback_model: deepseek/deepseek-chat
+      input_cost_per_1m: 0.55
+      output_cost_per_1m: 2.19
+    tactics_expert:
+      model: openai/gpt-4.1
+      fallback_model: openai/gpt-4o
+      input_cost_per_1m: 2.0
+      output_cost_per_1m: 8.0
+    schedule_fatigue:
+      model: qwen/qwen3-235b-a22b
+      fallback_model: qwen/qwen-2.5-72b-instruct
+      input_cost_per_1m: 0.20
+      output_cost_per_1m: 0.60
+    market_reader:
+      model: mistralai/mistral-large-2411
+      fallback_model: mistralai/mistral-medium-3
+      input_cost_per_1m: 2.0
+      output_cost_per_1m: 6.0
+    momentum_news:
+      model: x-ai/grok-3
+      fallback_model: x-ai/grok-2-1212
+      input_cost_per_1m: 3.0
+      output_cost_per_1m: 15.0
+    devils_advocate:
+      model: meta-llama/llama-4-maverick
+      fallback_model: meta-llama/llama-3.3-70b-instruct
+      input_cost_per_1m: 0.20
+      output_cost_per_1m: 0.60
+    head_coach:
+      model: anthropic/claude-sonnet-4
+      fallback_model: anthropic/claude-3.5-sonnet
+      input_cost_per_1m: 3.0
+      output_cost_per_1m: 15.0
+
+  budget:
+    injury_scout:
+      model: google/gemini-2.5-flash
+      fallback_model: google/gemini-2.0-flash-001
+      input_cost_per_1m: 0.15
+      output_cost_per_1m: 0.60
+    stats_analyst:
+      model: deepseek/deepseek-chat
+      fallback_model: deepseek/deepseek-r1-distill-llama-70b
+      input_cost_per_1m: 0.27
+      output_cost_per_1m: 1.10
+    tactics_expert:
+      model: openai/gpt-4.1-mini
+      fallback_model: openai/gpt-4o-mini
+      input_cost_per_1m: 0.40
+      output_cost_per_1m: 1.60
+    schedule_fatigue:
+      model: qwen/qwen-2.5-72b-instruct
+      fallback_model: qwen/qwen3-32b
+      input_cost_per_1m: 0.12
+      output_cost_per_1m: 0.39
+    market_reader:
+      model: mistralai/mistral-small-3.1-24b-instruct
+      fallback_model: mistralai/mistral-nemo
+      input_cost_per_1m: 0.10
+      output_cost_per_1m: 0.30
+    momentum_news:
+      model: x-ai/grok-3-mini
+      fallback_model: x-ai/grok-2-1212
+      input_cost_per_1m: 0.30
+      output_cost_per_1m: 0.50
+    devils_advocate:
+      model: meta-llama/llama-3.3-70b-instruct
+      fallback_model: meta-llama/llama-4-scout
+      input_cost_per_1m: 0.12
+      output_cost_per_1m: 0.30
+    head_coach:
+      model: anthropic/claude-3.5-haiku
+      fallback_model: anthropic/claude-3.5-sonnet
+      input_cost_per_1m: 0.80
+      output_cost_per_1m: 4.00
+
+agents:
+  - id: injury_scout
+    name: Kadro & Sakatlık Gözcüsü
+    phase: analyst
+    model: google/gemini-2.5-pro
+    fallback_model: google/gemini-2.5-flash
+    temperature: 0.2
+    weight: 1.25
+    prompt_file: prompts/01_injury_scout.md
+    input_cost_per_1m: 1.25
+    output_cost_per_1m: 10.0
+
+  - id: stats_analyst
+    name: İleri İstatistik Analisti
+    phase: analyst
+    model: deepseek/deepseek-r1
+    fallback_model: deepseek/deepseek-chat
+    temperature: 0.2
+    weight: 1.20
+    prompt_file: prompts/02_stats_analyst.md
+    input_cost_per_1m: 0.55
+    output_cost_per_1m: 2.19
+
+  - id: tactics_expert
+    name: Taktik & Eşleşme Uzmanı
+    phase: analyst
+    model: openai/gpt-4.1
+    fallback_model: openai/gpt-4o
+    temperature: 0.35
+    weight: 1.10
+    prompt_file: prompts/03_tactics_expert.md
+    input_cost_per_1m: 2.0
+    output_cost_per_1m: 8.0
+
+  - id: schedule_fatigue
+    name: Fikstür & Yorgunluk Uzmanı
+    phase: analyst
+    model: qwen/qwen3-235b-a22b
+    fallback_model: qwen/qwen-2.5-72b-instruct
+    temperature: 0.25
+    weight: 1.00
+    prompt_file: prompts/04_schedule_fatigue.md
+    input_cost_per_1m: 0.20
+    output_cost_per_1m: 0.60
+
+  - id: market_reader
+    name: Piyasa & Oran Okuyucusu
+    phase: analyst
+    model: mistralai/mistral-large-2411
+    fallback_model: mistralai/mistral-medium-3
+    temperature: 0.2
+    weight: 1.15
+    prompt_file: prompts/05_market_reader.md
+    input_cost_per_1m: 2.0
+    output_cost_per_1m: 6.0
+
+  - id: momentum_news
+    name: Momentum & Gündem Gözcüsü
+    phase: analyst
+    model: x-ai/grok-3
+    fallback_model: x-ai/grok-2-1212
+    temperature: 0.4
+    weight: 0.95
+    prompt_file: prompts/06_momentum_news.md
+    input_cost_per_1m: 3.0
+    output_cost_per_1m: 15.0
+
+  - id: devils_advocate
+    name: Şeytanın Avukatı (Eleştirmen)
+    phase: critic
+    model: meta-llama/llama-4-maverick
+    fallback_model: meta-llama/llama-3.3-70b-instruct
+    temperature: 0.5
+    weight: 1.00
+    prompt_file: prompts/07_devils_advocate.md
+    input_cost_per_1m: 0.20
+    output_cost_per_1m: 0.60
+
+  - id: head_coach
+    name: Başantrenör (Nihai Hakem)
+    phase: judge
+    model: anthropic/claude-sonnet-4
+    fallback_model: anthropic/claude-3.5-sonnet
+    temperature: 0.2
+    weight: 1.50
+    prompt_file: prompts/08_head_coach.md
+    input_cost_per_1m: 3.0
+    output_cost_per_1m: 15.0

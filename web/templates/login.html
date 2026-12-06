@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="tr" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="NBA Konsey" />
+  <meta name="theme-color" content="#090d16" />
+  <link rel="manifest" href="/static/manifest.json" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png" />
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
+  <title>NBA Konsey — Giriş</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body class="flex min-h-screen items-center justify-center px-4 py-8 antialiased selection:bg-orange-500/30 selection:text-orange-100">
+  <div class="glass-card w-full max-w-sm rounded-2xl p-6 shadow-2xl space-y-5">
+    <div class="flex items-center gap-3">
+      <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-orange-500 to-amber-600 text-xl font-extrabold text-white shadow-lg shadow-orange-500/20">
+        🏀
+      </div>
+      <div>
+        <h1 class="text-base font-bold text-white">NBA Multi-Agent Council</h1>
+        <p class="text-xs text-slate-400">Kupon ve kasa paneline erişmek için şifre girin</p>
+      </div>
+    </div>
+
+    {% if error %}
+    <div class="rounded-xl border border-red-500/50 bg-red-950/60 px-3.5 py-2.5 text-xs font-medium text-red-200">
+      {{ error }}
+    </div>
+    {% endif %}
+
+    <form method="post" action="/login" class="space-y-4">
+      <div>
+        <label for="password" class="mb-1.5 block text-xs font-medium text-slate-300">Panel Şifresi</label>
+        <input
+          id="password"
+          name="password"
+          type="password"
+          autocomplete="current-password"
+          required
+          autofocus
+          placeholder="••••••••"
+          class="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-orange-500 focus:outline-none"
+        />
+      </div>
+      <button
+        type="submit"
+        class="w-full rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 px-4 py-2.5 text-sm font-bold text-white shadow-lg shadow-orange-500/20 transition hover:brightness-110 active:scale-[0.99]"
+      >
+        Giriş Yap
+      </button>
+    </form>
+
+    <p class="text-center text-[11px] text-slate-500">
+      Oturum bu cihazda 30 gün boyunca açık kalır.
+    </p>
+  </div>
+</body>
+</html>
